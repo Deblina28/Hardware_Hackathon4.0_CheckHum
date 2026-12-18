@@ -16,4 +16,8 @@ bool mic_capture_pop(mic_packet_t *packet);
 uint32_t mic_capture_packets(void);
 /** @brief Read cumulative queue-full drop count, modulo 2^32. */
 uint32_t mic_capture_drops(void);
+/** @brief Return whether nonzero decimated audio has arrived within the last16000 samples. */
+bool mic_capture_live(void);
+/** @brief True once a full16000 consecutive decimated zero samples were observed. */
+bool mic_capture_zero_window(void);
 #endif

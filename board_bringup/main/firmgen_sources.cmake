@@ -17,6 +17,7 @@ set(APP_SOURCES
     "${FW_ROOT}/services/current_math.c"
     "${FW_ROOT}/services/imu_ble_packet.c"
     "${FW_ROOT}/services/imu_stream.c"
+    "${FW_ROOT}/services/mic_decimate.c"
     "${FW_ROOT}/utils/helpers/helpers.c"
     "${FW_ROOT}/utils/logger/logger.c"
 )

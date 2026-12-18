@@ -1,5 +1,14 @@
 # machine_ecg — IMU, microphone, temperature and current
 
+## Step 7 bring-up fixes
+Microphone physical I2S clock is32kHz,32-bit mono LEFT using two-slot Philips framing (~2.048MHz BCLK), SD17 pull-down enabled after channel start. Output remains112 samples at16kHz with unchanged packet layouts/timestamps. `services/mic_decimate.c` explicitly sign-extends24-bit samples, averages pairs using64-bit arithmetic, then extracts upper16 bits. Odd raw samples carry across reads; short reads discard incomplete output packet, advance consumed decimated frames and mark GAP. Settling drains8000 physical frames. Liveness is measured before queue admission from final PCM:16000 consecutive zeros mark mic_live0; nonzero restores1. Stream prints zero/recovery notices in text mode; binary mode coalesces transitions. This reports audio presence, not physical microphone identification.
+
+I2C is100kHz, FIFO bursts<=30 bytes (byte-oriented concatenation preserves12-byte six-axis samples). Bus creation no longer gates USB startup. Every MPU init tears down handles, releases SDA/input pull-up and SCL/open-drain, clocks9 then up to32 times while SDA low at10us low/high, generates STOP and recreates bus. Teardown/stuck-line/SDK failures return to retry rather than aborting. Three boot attempts have50ms spacing after failure; later retries5s. Recovery logs found again in text mode. MPU initialization delays continue draining mic/current queues without concurrent I2C; existing commands are serviced between attempts. Physical recovery edge timing and SDA/SCL states are not yet measured.
+
+IMPORTANT bandwidth limit:100kHz I2C cannot sustain lossless six-axis1kHz acquisition (12000 payload bytes/s requires at least108000 wire bits/s before register/address overhead). Requested settings are applied, but sustained1kHz/zero-overflow acceptance is not achievable at this bus speed. FIFO overflow/GAP reporting is retained; no silent rate reduction.
+
+Validation: actual production decimator compiled with strict warnings/UBSan passed pair averaging, signed extrema and odd-chunk carry tests. ESP32-S3 target build passed. No board flash, commit or push. Pending: hardware I2S/BCLK/sound, zero/recovery notices, recovery waveform, all-stream contention and retry/FIFO mock regression. Dashboard and wire formats unchanged.
+
 ## Step 6: ACS712 current
 Rig5V powers ACS712T-05B. IP- entry makes OUT=zero−185mV/A. GPIO10/ADC1 channel9 uses calibrated12-bit oneshot at12dB, pull-down enabled after ADC configuration; no divider. Firmware validates SDK GPIO/channel mapping. ADC curve calibration must initialize; no nominal-voltage fallback. Electrical limits, pull-down effectiveness and ADC accuracy remain bench checks.
 

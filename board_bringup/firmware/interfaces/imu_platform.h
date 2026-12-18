@@ -20,4 +20,9 @@ bool imu_platform_send(const void *bytes, size_t length);
  * @return true when a byte was read; false otherwise.
  */
 bool imu_platform_command(char *command);
+/** @brief Tear down I2C, perform bounded9..32 recovery clocks and STOP, recreate bus.
+ * @return true if recreated, false on teardown, stuck lines or SDK failure.
+ * @pre Only the stream task calls this; no concurrent bus operations.
+ */
+bool imu_platform_recover(void);
 #endif

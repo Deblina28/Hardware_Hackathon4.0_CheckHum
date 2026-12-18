@@ -65,12 +65,12 @@ static void status_now(void)
         char text[448];
         int length=snprintf(text,sizeof(text),
             "# STAT samples=%" PRIu32 " rate=%u.%uHz overflow=%" PRIu32
-            " uart_drop=%" PRIu32 " sync_err=%" PRIu32 " who=0x%02x mic_pkts=%" PRIu32 " mic_drop=%" PRIu32 " mic_rms=%u mic_peak=%u cur=%.3fA out=%umV zero=%.0fmV rig=%s\n",
+            " uart_drop=%" PRIu32 " sync_err=%" PRIu32 " who=0x%02x mic_pkts=%" PRIu32 " mic_drop=%" PRIu32 " mic_rms=%u mic_peak=%u mic_live=%u cur=%.3fA out=%umV zero=%.0fmV rig=%s\n",
             stats->samples,(unsigned)(rate/10U),(unsigned)(rate%10U),
             stats->overflows,uart_drops,stats->sync_errors,(unsigned)stats->who_am_i,
             mic_capture_packets(),mic_capture_drops(),
             mic_sample_count != 0U ? (unsigned)(sqrt((double)mic_square_sum/(double)mic_sample_count)+0.5) : 0U,
-            (unsigned)mic_peak,(double)current.ma/1000.0,(unsigned)current.out_mv,
+            (unsigned)mic_peak,mic_capture_live() ? 1U : 0U,(double)current.ma/1000.0,(unsigned)current.out_mv,
             (double)current.zero_mv,current.off ? "off" : "on");
         mic_square_sum=0; mic_sample_count=0; mic_peak=0;
         if ((length > 0) && ((size_t)length < sizeof(text))) {
@@ -237,6 +237,16 @@ static void commands(void)
         }
     }
 }
+/* MPU reset delays yield while other stream queues continue to drain. No I2C reentry. */
+static void initialization_delay(uint32_t ms)
+{
+    const uint64_t start=io.now_us();
+    while ((io.now_us()-start) < (uint64_t)ms*1000U) {
+        output_current();
+        drain_mic();
+        io.yield_tick();
+    }
+}
 /* Portable policy loop; platform callbacks supply all time and I/O. */
 static void run_stream(void)
 {
@@ -249,7 +259,7 @@ static void run_stream(void)
     (void)send_record(temperature_message,strlen(temperature_message));
     const bool mic_started=mic_capture_start();
     const char *mic_message=mic_started ?
-        "# mic: ICS-43434 16 kHz left slot, SCK=16 WS=18 SD=17\n" :
+        "# mic: ICS-43434 32 kHz -> 16 kHz, left slot, SCK=16 WS=18 SD=17\n" :
         "# ERROR: I2S mic init failed\n";
     (void)send_record(mic_message,strlen(mic_message));
     const bool ble_started=imu_ble_start();
@@ -268,22 +278,48 @@ static void run_stream(void)
     uint64_t retry_us=0;
     uint64_t status_us=io.now_us();
     bool attempted=false;
+    unsigned boot_attempts=0;
+    bool was_missing=false;
+    bool zero_warned=false,seen_live=false;
     for (;;) {
         if (!ble_announced && imu_ble_advertised()) {
             static const char message[]="# BLE advertising as MECG-IMU\n";
             if (!binary_mode) { ble_announced=send_record(message,sizeof(message)-1U); }
+        }
+        bool live=mic_capture_live();
+        if (live) { seen_live=true; }
+        if (!binary_mode && mic_started) {
+            const char *notice=NULL;
+            if (!live && !zero_warned && mic_capture_zero_window()) {
+                if (io.now_us() >= (uint64_t)(MIC_SETTLE_MS+1000U)*1000U) {
+                    notice="# mic sends only zeros: sound features off (check the mic module)\n";zero_warned=true;
+                }
+            } else if (live && zero_warned && seen_live) {
+                notice="# mic is sending sound again (relearn if this happens after learning)\n";zero_warned=false;
+            }
+            if (notice != NULL) { (void)send_record(notice,strlen(notice)); }
         }
         commands();
         output_current();
         output_temperature();
         drain_mic();
         uint64_t now=io.now_us();
-        if (!ready && (!attempted || ((now-retry_us) >= APP_RETRY_US))) {
+        if (!ready && (!attempted || ((now-retry_us) >= (boot_attempts < 3U ? 50000ULL : APP_RETRY_US)))) {
             attempted=true;
             retry_us=now;
             mpu_stats_t previous= sensor.stats;
-            ready=mpu_begin(&sensor,&io);
+            if (boot_attempts < 3U) { ++boot_attempts; }
+            mpu_io_t initialization_io=io;
+            initialization_io.delay_ms=initialization_delay;
+            ready=imu_platform_recover() && mpu_begin(&sensor,&initialization_io);
+            retry_us=io.now_us();
             if (ready) {
+                boot_attempts=3U;
+                if (was_missing && !binary_mode) {
+                    static const char again[]="# MPU-6050 found again\n";
+                    (void)send_record(again,sizeof(again)-1U);
+                }
+                was_missing=false;
                 /* Counters remain session-cumulative across sensor reconnection. */
                 sensor.stats.samples=previous.samples;
                 sensor.stats.overflows=previous.overflows;
@@ -299,11 +335,12 @@ static void run_stream(void)
                 }
                 if (wanted) { ready=mpu_start(&sensor); output_first=true; }
             } else {
+                was_missing=true;
                 sensor.stats.samples=previous.samples;
                 sensor.stats.overflows=previous.overflows;
                 sensor.stats.sync_errors=previous.sync_errors;
                 if (!binary_mode) {
-                static const char error[]="# ERROR: MPU-6050 not found on I2C (check SDA/SCL, 3V3, GND, address 0x68). Retrying every 2 s.\n";
+                static const char error[]="# ERROR: MPU-6050 not found on I2C (check SDA/SCL, 3V3, GND, address 0x68). Retrying every 5 s.\n";
                     (void)send_record(error,sizeof(error)-1U);
                 }
             }
@@ -314,7 +351,7 @@ static void run_stream(void)
             if (result == MPU_OK) { output_block(&block); }
             else if (result != MPU_TIMEOUT) {
                 (void)mpu_stop(&sensor);
-                ready=false; output_gap=true;
+                ready=false; was_missing=true; output_gap=true;
                 retry_us=io.now_us();
             }
         } else { io.yield_tick(); }
