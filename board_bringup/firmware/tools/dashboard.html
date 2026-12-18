@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>machine_ecg: IMU (6 axes), microphone and temperature over BLE</title>
+<title>machine_ecg: IMU (6 axes), microphone, temperature and current over BLE</title>
 <style>body{background:#101720;color:#dce6f2;font:16px system-ui;margin:24px}h1{font-size:24px}button,select{padding:9px;background:#263449;color:white;border:1px solid #607080;border-radius:6px;margin:5px}.stats{display:flex;gap:30px;margin:20px 0;flex-wrap:wrap}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.plot{background:#172332;padding:12px;border-radius:8px;min-width:0}canvas{width:100%;height:220px}.value{float:right;font-family:monospace}#status{color:#c4d4e5}#message{color:#ffbc64}@media(max-width:600px){body{margin:8px}}</style>
-<h1>machine_ecg: IMU (6 axes), microphone and temperature over BLE</h1><button id="connect">Connect</button>
+<h1>machine_ecg: IMU (6 axes), microphone, temperature and current over BLE</h1><button id="connect">Connect</button>
 <label>Window <select id="window"><option>2</option><option selected>5</option><option>10</option></select> s</label>
 <span id="status">Disconnected</span><p id="message"></p>
-<div class="stats"><span>Sample rate: <b id="rate">0</b> Hz</span><span>|a|: <b id="magnitude">—</b> g</span><span>Lost / total packets: <b id="loss">0 / 0</b></span><span>Mic rate <b id="micRate">0</b> Hz</span><span>Mic lost <b id="micLoss">0 of 0</b></span><span>Probe <b id="probeTemp">—</b> °C</span><span>MPU die <b id="dieTemp">—</b> °C</span></div><div class="grid" id="plots"></div>
+<div class="stats"><span>Sample rate: <b id="rate">0</b> Hz</span><span>|a|: <b id="magnitude">—</b> g</span><span>Lost / total packets: <b id="loss">0 / 0</b></span><span>Mic rate <b id="micRate">0</b> Hz</span><span>Mic lost <b id="micLoss">0 of 0</b></span><span>Probe <b id="probeTemp">—</b> °C</span><span>MPU die <b id="dieTemp">—</b> °C</span><span>Current <b id="currentAmps">—</b></span><span>ACS OUT <b id="currentOut">—</b> mV</span></div><div class="grid" id="plots"></div>
 <div class="grid" style="margin-top:16px"><div class="plot"><span>Mic waveform (DC removed, last 200 ms)</span><span class="value" id="micLevel">— dBFS</span><canvas id="micWave"></canvas></div><div class="plot"><span>Mic spectrum (FFT 2048, Hann, normalized to peak = 1)</span><span class="value" id="micPeak">peak — Hz</span><canvas id="micSpec"></canvas></div></div>
 <p>Chrome/Edge Web Bluetooth on HTTPS or localhost. IMU notifications require MTU ≥229. Microphone notifications require MTU ≥237.</p>
 <script>
@@ -15,7 +15,7 @@ const $=id=>document.getElementById(id),CAPACITY=10000,ring=new Array(CAPACITY);
 const axes=[['Accel X','g',0,'#ff6b6b'],['Gyro X','deg/s',3,'#ff9f43'],['Accel Y','g',1,'#4ecb71'],['Gyro Y','deg/s',4,'#b8e04a'],['Accel Z','g',2,'#58a6ff'],['Gyro Z','deg/s',5,'#c08bff']];
 for(let i=0;i<axes.length;i++){const panel=document.createElement('div');panel.className='plot';panel.innerHTML=`<span style="color:${axes[i][3]}">${axes[i][0]}</span><span class="value" id="value${i}">—</span><canvas id="plot${i}"></canvas>`;$('plots').appendChild(panel);}
 let device=null,characteristic=null,busy=false,head=0,count=0,lastSeq=null,lastRaw=null,timeline=0,received=0,lost=0,rateSamples=0,rateStart=performance.now();
-function clearCapture(){clearMic();$('probeTemp').textContent='—';$('dieTemp').textContent='—';head=0;count=0;lastSeq=null;lastRaw=null;timeline=0;received=0;lost=0;rateSamples=0;rateStart=performance.now();$('rate').textContent='0';$('loss').textContent='0 / 0';$('magnitude').textContent='—';for(let i=0;i<6;i++)$('value'+i).textContent='—';}
+function clearCapture(){clearMic();$('currentAmps').textContent='—';$('currentOut').textContent='—';$('probeTemp').textContent='—';$('dieTemp').textContent='—';head=0;count=0;lastSeq=null;lastRaw=null;timeline=0;received=0;lost=0;rateSamples=0;rateStart=performance.now();$('rate').textContent='0';$('loss').textContent='0 / 0';$('magnitude').textContent='—';for(let i=0;i<6;i++)$('value'+i).textContent='—';}
 function packet(event){
  const v=event.target.value;
  if(v.byteLength!==226||v.getUint8(0)!==1||v.getUint16(8,true)!==18){$('message').textContent='Ignored malformed IMU packet';return;}
@@ -29,14 +29,26 @@ function packet(event){
  for(let i=0;i<6;i++)$('value'+i).textContent=latest[axes[i][2]].toFixed(3)+' '+axes[i][1];
  $('magnitude').textContent=Math.hypot(...latest.slice(0,3)).toFixed(3);$('loss').textContent=`${lost} / ${received+lost}`;$('status').textContent='Connected — receiving IMU';
 }
-function disconnected(){if(tempCharacteristic)tempCharacteristic.removeEventListener('characteristicvaluechanged',tempPacket);tempCharacteristic=null;$('probeTemp').textContent='—';$('dieTemp').textContent='—';if(micCharacteristic)micCharacteristic.removeEventListener('characteristicvaluechanged',micPacket);micCharacteristic=null;$('micRate').textContent='0';if(characteristic)characteristic.removeEventListener('characteristicvaluechanged',packet);characteristic=null;$('connect').textContent='Connect';$('status').textContent='Disconnected';$('rate').textContent='0';}
+function disconnected(){if(curCharacteristic)curCharacteristic.removeEventListener('characteristicvaluechanged',currentPacket);curCharacteristic=null;$('currentAmps').textContent='—';$('currentOut').textContent='—';if(tempCharacteristic)tempCharacteristic.removeEventListener('characteristicvaluechanged',tempPacket);tempCharacteristic=null;$('probeTemp').textContent='—';$('dieTemp').textContent='—';if(micCharacteristic)micCharacteristic.removeEventListener('characteristicvaluechanged',micPacket);micCharacteristic=null;$('micRate').textContent='0';if(characteristic)characteristic.removeEventListener('characteristicvaluechanged',packet);characteristic=null;$('connect').textContent='Connect';$('status').textContent='Disconnected';$('rate').textContent='0';}
 $('connect').onclick=async()=>{
  if(busy)return;if(device?.gatt.connected){device.gatt.disconnect();return;}busy=true;$('connect').disabled=true;
- try{if(device)device.removeEventListener('gattserverdisconnected',disconnected);$('message').textContent='';device=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]},{namePrefix:'MECG'}],optionalServices:[SERVICE]});device.addEventListener('gattserverdisconnected',disconnected);const server=await device.gatt.connect(),service=await server.getPrimaryService(SERVICE);characteristic=await service.getCharacteristic(CHARACTERISTIC);clearCapture();characteristic.addEventListener('characteristicvaluechanged',packet);await characteristic.startNotifications();micCharacteristic=await service.getCharacteristic(MIC_CHARACTERISTIC);micCharacteristic.addEventListener('characteristicvaluechanged',micPacket);await micCharacteristic.startNotifications();await subscribeTemperature(service);$('connect').textContent='Disconnect';$('status').textContent='Connected — waiting for IMU';}
+ try{if(device)device.removeEventListener('gattserverdisconnected',disconnected);$('message').textContent='';device=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]},{namePrefix:'MECG'}],optionalServices:[SERVICE]});device.addEventListener('gattserverdisconnected',disconnected);const server=await device.gatt.connect(),service=await server.getPrimaryService(SERVICE);characteristic=await service.getCharacteristic(CHARACTERISTIC);clearCapture();characteristic.addEventListener('characteristicvaluechanged',packet);await characteristic.startNotifications();micCharacteristic=await service.getCharacteristic(MIC_CHARACTERISTIC);micCharacteristic.addEventListener('characteristicvaluechanged',micPacket);await micCharacteristic.startNotifications();await subscribeTemperature(service);await subscribeCurrent(service);$('connect').textContent='Disconnect';$('status').textContent='Connected — waiting for IMU';}
  catch(error){$('message').textContent=error.message;if(device?.gatt.connected)device.gatt.disconnect();disconnected();}
  finally{busy=false;$('connect').disabled=false;}
 };
 if(!navigator.bluetooth){$('message').textContent='Web Bluetooth is not available. Use supported Chrome/Edge on HTTPS or localhost.';$('connect').disabled=true;}
+const CURRENT_CHARACTERISTIC='6e400005-b5a3-f393-e0a9-e50e24dcca9e';
+let curCharacteristic=null;
+function currentPacket(event){
+ const v=event.target.value;
+ if(v.byteLength!==62||v.getUint8(0)!==3||v.getUint16(8,true)!==25){$('message').textContent='Ignored malformed current packet';return;}
+ $('currentAmps').textContent=(v.getUint8(1)&4)?'rig off':(v.getInt16(60,true)/1000).toFixed(3)+' A';
+ $('currentOut').textContent=String(v.getUint16(10,true));
+}
+async function subscribeCurrent(service){
+ try{curCharacteristic=await service.getCharacteristic(CURRENT_CHARACTERISTIC);curCharacteristic.addEventListener('characteristicvaluechanged',currentPacket);await curCharacteristic.startNotifications();}
+ catch(error){if(curCharacteristic)curCharacteristic.removeEventListener('characteristicvaluechanged',currentPacket);curCharacteristic=null;$('currentAmps').textContent='n/a (reflash)';$('currentOut').textContent='n/a (reflash)';}
+}
 const TEMP_CHARACTERISTIC='6e400004-b5a3-f393-e0a9-e50e24dcca9e';
 let tempCharacteristic=null;
 function tempPacket(event){

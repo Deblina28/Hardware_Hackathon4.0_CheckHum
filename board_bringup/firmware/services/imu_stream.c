@@ -10,6 +10,8 @@
 #include <math.h>
 #include "mic_capture.h"
 #include "temp_capture.h"
+#include "current_capture.h"
+static bool cur_usb_gap;
 static uint16_t temp_sequence;
 static bool temp_usb_gap;
 static bool mic_usb_gap=true;
@@ -23,7 +25,7 @@ static uint32_t uart_drops;
 static mpu_io_t io;
 static const char header[] =
     "# machine_ecg IMU block. MPU-6050 1000 Hz, accel +-4 g (8192 LSB/g), gyro 65.5 LSB/dps, SDA=14 SCL=13 INT=15\n"
-    "# columns: t_us,ax,ay,az,gx,gy,gz (raw counts). Commands: S start, X stop, T text, B binary, P status\n";
+    "# columns: t_us,ax,ay,az,gx,gy,gz (raw counts). Commands: S start, X stop, T text, B binary, P status, Z zero current\n";
 /* Explicit byte encoding avoids host alignment and endianness dependencies. */
 static void put16(uint8_t *dst, uint16_t value)
 {
@@ -49,6 +51,7 @@ static bool send_record(const void *bytes, size_t length)
 static void status_now(void)
 {
     const mpu_stats_t *stats=&sensor.stats;
+    current_snapshot_t current=current_capture_snapshot();
     uint16_t rate = sensor.running ? stats->rate_x10 : 0U;
     if (binary_mode) {
         uint8_t frame[HEADER_BYTES+STATUS_BYTES]={0};
@@ -59,15 +62,16 @@ static void status_now(void)
         put16(frame+28,rate); frame[30]=stats->who_am_i;
         (void)send_record(frame,sizeof(frame));
     } else {
-        char text[320];
+        char text[448];
         int length=snprintf(text,sizeof(text),
             "# STAT samples=%" PRIu32 " rate=%u.%uHz overflow=%" PRIu32
-            " uart_drop=%" PRIu32 " sync_err=%" PRIu32 " who=0x%02x mic_pkts=%" PRIu32 " mic_drop=%" PRIu32 " mic_rms=%u mic_peak=%u\n",
+            " uart_drop=%" PRIu32 " sync_err=%" PRIu32 " who=0x%02x mic_pkts=%" PRIu32 " mic_drop=%" PRIu32 " mic_rms=%u mic_peak=%u cur=%.3fA out=%umV zero=%.0fmV rig=%s\n",
             stats->samples,(unsigned)(rate/10U),(unsigned)(rate%10U),
             stats->overflows,uart_drops,stats->sync_errors,(unsigned)stats->who_am_i,
             mic_capture_packets(),mic_capture_drops(),
             mic_sample_count != 0U ? (unsigned)(sqrt((double)mic_square_sum/(double)mic_sample_count)+0.5) : 0U,
-            (unsigned)mic_peak);
+            (unsigned)mic_peak,(double)current.ma/1000.0,(unsigned)current.out_mv,
+            (double)current.zero_mv,current.off ? "off" : "on");
         mic_square_sum=0; mic_sample_count=0; mic_peak=0;
         if ((length > 0) && ((size_t)length < sizeof(text))) {
             (void)send_record(text,(size_t)length);
@@ -98,6 +102,36 @@ static void drain_mic(void)
             if (imu_platform_send(frame,sizeof(frame))) { mic_usb_gap=false; }
             else { ++uart_drops; mic_usb_gap=true; }
         } else { mic_usb_gap=true; }
+    }
+}
+/* Current worker owns ADC and calibration; stream owns all USB/BLE writes. */
+static void output_current(void)
+{
+    current_zero_result_t result;
+    if (!binary_mode && current_capture_zero_result(&result)) {
+        char text[192];int length;
+        if (result.saved) {
+            length=snprintf(text,sizeof(text),"# current zero set to %.1f mV and saved\n",(double)result.mv);
+        } else if (result.accepted) {
+            length=snprintf(text,sizeof(text),"# ERROR: current zero save failed; previous zero retained\n");
+        } else {
+            length=snprintf(text,sizeof(text),"# zero refused: OUT = %.0f mV (expect ~2500 with the rig on and the motor unplugged)\n",(double)result.mv);
+        }
+        if ((length > 0) && ((size_t)length < sizeof(text))) { (void)send_record(text,(size_t)length); }
+    }
+    current_block_t block;
+    for (unsigned i=0;(i<APP_CUR_QUEUE) && current_capture_pop(&block);++i) {
+        if (!wanted) { cur_usb_gap=true;continue; }
+        uint8_t frame[64];
+        frame_header(frame,PKT_CUR,block.flags,block.seq,block.t_us,APP_CUR_SAMPLES);
+        put16(frame+12,block.out_mv);
+        for (size_t sample=0;sample<APP_CUR_SAMPLES;++sample) { put16(frame+14U+sample*2U,(uint16_t)block.ma[sample]); }
+        (void)imu_ble_submit(frame+2,62U);
+        if (binary_mode) {
+            frame[3]=(uint8_t)(block.flags | (cur_usb_gap ? FLAG_GAP : 0));
+            if (imu_platform_send(frame,sizeof(frame))) { cur_usb_gap=false; }
+            else { ++uart_drops;cur_usb_gap=true; }
+        } else { cur_usb_gap=true; }
     }
 }
 /* I2C is exclusively owned here, including die-temperature reads. */
@@ -195,6 +229,7 @@ static void commands(void)
         case 'T': binary_mode=false; break;
         case 'B': binary_mode=true; output_gap=true; break;
         case 'P': status_now(); break;
+        case 'Z': current_capture_zero(); break;
         case '?':
             /* Explicit header request is textual even while in binary mode. */
             (void)send_record(header,sizeof(header)-1U); break;
@@ -218,6 +253,13 @@ static void run_stream(void)
         "# ERROR: I2S mic init failed\n";
     (void)send_record(mic_message,strlen(mic_message));
     const bool ble_started=imu_ble_start();
+    const bool current_started=current_capture_start();
+    char current_message[128];
+    int current_length=snprintf(current_message,sizeof(current_message),current_started ?
+        "# current: ACS712-05B on GPIO10, zero %.0f mV\n" :
+        "# ERROR: calibrated current ADC unavailable (zero %.0f mV)\n",
+        (double)current_capture_snapshot().zero_mv);
+    if ((current_length > 0) && ((size_t)current_length < sizeof(current_message))) { (void)send_record(current_message,(size_t)current_length); }
     bool ble_announced=false;
     if (!ble_started) {
         static const char error[]="# BLE initialization failed; USB continues\n";
@@ -232,6 +274,7 @@ static void run_stream(void)
             if (!binary_mode) { ble_announced=send_record(message,sizeof(message)-1U); }
         }
         commands();
+        output_current();
         output_temperature();
         drain_mic();
         uint64_t now=io.now_us();
