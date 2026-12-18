@@ -1,12 +1,13 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>machine_ecg: IMU, 6 axes over BLE</title>
+<title>machine_ecg: IMU (6 axes) and microphone over BLE</title>
 <style>body{background:#101720;color:#dce6f2;font:16px system-ui;margin:24px}h1{font-size:24px}button,select{padding:9px;background:#263449;color:white;border:1px solid #607080;border-radius:6px;margin:5px}.stats{display:flex;gap:30px;margin:20px 0;flex-wrap:wrap}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.plot{background:#172332;padding:12px;border-radius:8px;min-width:0}canvas{width:100%;height:220px}.value{float:right;font-family:monospace}#status{color:#c4d4e5}#message{color:#ffbc64}@media(max-width:600px){body{margin:8px}}</style>
-<h1>machine_ecg: IMU, 6 axes over BLE</h1><button id="connect">Connect</button>
+<h1>machine_ecg: IMU (6 axes) and microphone over BLE</h1><button id="connect">Connect</button>
 <label>Window <select id="window"><option>2</option><option selected>5</option><option>10</option></select> s</label>
 <span id="status">Disconnected</span><p id="message"></p>
-<div class="stats"><span>Sample rate: <b id="rate">0</b> Hz</span><span>|a|: <b id="magnitude">—</b> g</span><span>Lost / total packets: <b id="loss">0 / 0</b></span></div><div class="grid" id="plots"></div>
-<p>Chrome/Edge Web Bluetooth on HTTPS or localhost. IMU notifications require MTU ≥229. Microphone is not subscribed.</p>
+<div class="stats"><span>Sample rate: <b id="rate">0</b> Hz</span><span>|a|: <b id="magnitude">—</b> g</span><span>Lost / total packets: <b id="loss">0 / 0</b></span><span>Mic rate <b id="micRate">0</b> Hz</span><span>Mic lost <b id="micLoss">0 of 0</b></span></div><div class="grid" id="plots"></div>
+<div class="grid" style="margin-top:16px"><div class="plot"><span>Mic waveform (DC removed, last 200 ms)</span><span class="value" id="micLevel">— dBFS</span><canvas id="micWave"></canvas></div><div class="plot"><span>Mic spectrum (FFT 2048, Hann, normalized to peak = 1)</span><span class="value" id="micPeak">peak — Hz</span><canvas id="micSpec"></canvas></div></div>
+<p>Chrome/Edge Web Bluetooth on HTTPS or localhost. IMU notifications require MTU ≥229. Microphone notifications require MTU ≥237.</p>
 <script>
 'use strict';
 const SERVICE='6e400001-b5a3-f393-e0a9-e50e24dcca9e',CHARACTERISTIC='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
@@ -14,7 +15,7 @@ const $=id=>document.getElementById(id),CAPACITY=10000,ring=new Array(CAPACITY);
 const axes=[['Accel X','g',0,'#ff6b6b'],['Gyro X','deg/s',3,'#ff9f43'],['Accel Y','g',1,'#4ecb71'],['Gyro Y','deg/s',4,'#b8e04a'],['Accel Z','g',2,'#58a6ff'],['Gyro Z','deg/s',5,'#c08bff']];
 for(let i=0;i<axes.length;i++){const panel=document.createElement('div');panel.className='plot';panel.innerHTML=`<span style="color:${axes[i][3]}">${axes[i][0]}</span><span class="value" id="value${i}">—</span><canvas id="plot${i}"></canvas>`;$('plots').appendChild(panel);}
 let device=null,characteristic=null,busy=false,head=0,count=0,lastSeq=null,lastRaw=null,timeline=0,received=0,lost=0,rateSamples=0,rateStart=performance.now();
-function clearCapture(){head=0;count=0;lastSeq=null;lastRaw=null;timeline=0;received=0;lost=0;rateSamples=0;rateStart=performance.now();$('rate').textContent='0';$('loss').textContent='0 / 0';$('magnitude').textContent='—';for(let i=0;i<6;i++)$('value'+i).textContent='—';}
+function clearCapture(){clearMic();head=0;count=0;lastSeq=null;lastRaw=null;timeline=0;received=0;lost=0;rateSamples=0;rateStart=performance.now();$('rate').textContent='0';$('loss').textContent='0 / 0';$('magnitude').textContent='—';for(let i=0;i<6;i++)$('value'+i).textContent='—';}
 function packet(event){
  const v=event.target.value;
  if(v.byteLength!==226||v.getUint8(0)!==1||v.getUint16(8,true)!==18){$('message').textContent='Ignored malformed IMU packet';return;}
@@ -28,16 +29,67 @@ function packet(event){
  for(let i=0;i<6;i++)$('value'+i).textContent=latest[axes[i][2]].toFixed(3)+' '+axes[i][1];
  $('magnitude').textContent=Math.hypot(...latest.slice(0,3)).toFixed(3);$('loss').textContent=`${lost} / ${received+lost}`;$('status').textContent='Connected — receiving IMU';
 }
-function disconnected(){if(characteristic)characteristic.removeEventListener('characteristicvaluechanged',packet);characteristic=null;$('connect').textContent='Connect';$('status').textContent='Disconnected';$('rate').textContent='0';}
+function disconnected(){if(micCharacteristic)micCharacteristic.removeEventListener('characteristicvaluechanged',micPacket);micCharacteristic=null;$('micRate').textContent='0';if(characteristic)characteristic.removeEventListener('characteristicvaluechanged',packet);characteristic=null;$('connect').textContent='Connect';$('status').textContent='Disconnected';$('rate').textContent='0';}
 $('connect').onclick=async()=>{
  if(busy)return;if(device?.gatt.connected){device.gatt.disconnect();return;}busy=true;$('connect').disabled=true;
- try{if(device)device.removeEventListener('gattserverdisconnected',disconnected);$('message').textContent='';device=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]},{namePrefix:'MECG'}],optionalServices:[SERVICE]});device.addEventListener('gattserverdisconnected',disconnected);const server=await device.gatt.connect(),service=await server.getPrimaryService(SERVICE);characteristic=await service.getCharacteristic(CHARACTERISTIC);clearCapture();characteristic.addEventListener('characteristicvaluechanged',packet);await characteristic.startNotifications();$('connect').textContent='Disconnect';$('status').textContent='Connected — waiting for IMU';}
+ try{if(device)device.removeEventListener('gattserverdisconnected',disconnected);$('message').textContent='';device=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]},{namePrefix:'MECG'}],optionalServices:[SERVICE]});device.addEventListener('gattserverdisconnected',disconnected);const server=await device.gatt.connect(),service=await server.getPrimaryService(SERVICE);characteristic=await service.getCharacteristic(CHARACTERISTIC);clearCapture();characteristic.addEventListener('characteristicvaluechanged',packet);await characteristic.startNotifications();micCharacteristic=await service.getCharacteristic(MIC_CHARACTERISTIC);micCharacteristic.addEventListener('characteristicvaluechanged',micPacket);await micCharacteristic.startNotifications();$('connect').textContent='Disconnect';$('status').textContent='Connected — waiting for IMU';}
  catch(error){$('message').textContent=error.message;if(device?.gatt.connected)device.gatt.disconnect();disconnected();}
  finally{busy=false;$('connect').disabled=false;}
 };
 if(!navigator.bluetooth){$('message').textContent='Web Bluetooth is not available. Use supported Chrome/Edge on HTTPS or localhost.';$('connect').disabled=true;}
+const MIC_CHARACTERISTIC='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const MIC_RATE=16000,MIC_CAPACITY=32000,FFT_SIZE=2048;
+const micRing=new Float64Array(MIC_CAPACITY),micBreak=new Uint8Array(MIC_CAPACITY),spectrum=new Float64Array(FFT_SIZE/2+1);
+let micCharacteristic=null,micHead=0,micCount=0,micDC=0,micSeq=null,micReceived=0,micLost=0,micRateSamples=0,micVersion=0,spectrumVersion=-1,peakHz=0;
+function clearMic(){micHead=0;micCount=0;micDC=0;micSeq=null;micReceived=0;micLost=0;micRateSamples=0;micVersion=0;spectrumVersion=-1;peakHz=0;spectrum.fill(0);micBreak.fill(0);$('micRate').textContent='0';$('micLoss').textContent='0 of 0';$('micLevel').textContent='— dBFS';$('micPeak').textContent='peak — Hz';}
+function micPacket(event){
+ const v=event.target.value;
+ if(v.byteLength!==234||v.getUint8(0)!==2||v.getUint16(8,true)!==112){$('message').textContent='Ignored malformed microphone packet';return;}
+ const seq=v.getUint16(2,true),flags=v.getUint8(1);let gap=!!(flags&1);
+ if(micSeq!==null){const delta=(seq-micSeq+65536)%65536;if(delta===0)return;const missing=delta-1;if(missing>0&&missing<1000)micLost+=missing;if(delta!==1)gap=true;}
+ micSeq=seq;micReceived++;micRateSamples+=112;
+ // Do not FFT across missing audio, but retain the DC tracker across gaps.
+ if(gap){micCount=0;spectrum.fill(0);}
+ for(let i=0;i<112;i++){const value=v.getInt16(10+i*2,true)/32768;micDC+=(value-micDC)*0.0005;micRing[micHead]=value-micDC;micBreak[micHead]=i===0&&gap?1:0;micHead=(micHead+1)%MIC_CAPACITY;micCount=Math.min(MIC_CAPACITY,micCount+1);}
+ micVersion++;$('micLoss').textContent=`${micLost} of ${micReceived+micLost}`;
+}
+// In-place radix-2 Cooley–Tukey FFT; input is windowed once, outside the butterfly.
+function fftMagnitude(input){
+ const real=Float64Array.from(input),imag=new Float64Array(FFT_SIZE);
+ for(let i=1,j=0;i<FFT_SIZE;i++){let bit=FFT_SIZE>>1;while(j&bit){j^=bit;bit>>=1;}j^=bit;if(i<j){const value=real[i];real[i]=real[j];real[j]=value;}}
+ for(let length=2;length<=FFT_SIZE;length*=2){const angle=-2*Math.PI/length,wr=Math.cos(angle),wi=Math.sin(angle);for(let offset=0;offset<FFT_SIZE;offset+=length){let ar=1,ai=0;for(let j=0;j<length/2;j++){const even=offset+j,odd=even+length/2,tr=ar*real[odd]-ai*imag[odd],ti=ar*imag[odd]+ai*real[odd];real[odd]=real[even]-tr;imag[odd]=imag[even]-ti;real[even]+=tr;imag[even]+=ti;const next=ar*wr-ai*wi;ai=ar*wi+ai*wr;ar=next;}}}
+ return Float64Array.from({length:FFT_SIZE/2+1},(_,i)=>Math.hypot(real[i],imag[i]));
+}
+function updateSpectrum(){
+ if(micVersion===spectrumVersion||micCount<FFT_SIZE)return;
+ spectrumVersion=micVersion;const input=new Float64Array(FFT_SIZE);
+ for(let i=0;i<FFT_SIZE;i++)input[i]=micRing[(micHead-FFT_SIZE+i+MIC_CAPACITY)%MIC_CAPACITY]*0.5*(1-Math.cos(2*Math.PI*i/(FFT_SIZE-1)));
+ const magnitude=fftMagnitude(input);let maximum=0,peak=3;
+ for(let i=0;i<spectrum.length;i++){spectrum[i]=0.6*spectrum[i]+0.4*magnitude[i];if(i>=3&&spectrum[i]>maximum){maximum=spectrum[i];peak=i;}}
+ peakHz=maximum>0?peak*MIC_RATE/FFT_SIZE:0;
+}
+function micCanvas(id){
+ const canvas=$(id),ctx=canvas.getContext('2d'),dpr=window.devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight;
+ if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);}
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);ctx.font='11px monospace';ctx.lineWidth=1;return {ctx,w,h,left:50,right:w-16,top:22,bottom:h-28};
+}
+function drawMic(){
+ updateSpectrum();
+ const wave=micCanvas('micWave');let peak=0.01,sum=0;const length=Math.min(micCount,MIC_RATE/5);
+ for(let i=0;i<length;i++){const value=micRing[(micHead-length+i+MIC_CAPACITY)%MIC_CAPACITY];peak=Math.max(peak,Math.abs(value));sum+=value*value;}
+ const rms=length?Math.sqrt(sum/length):0;$('micLevel').textContent=(rms>0?(20*Math.log10(rms)).toFixed(1):'−∞')+' dBFS';
+ {const {ctx,w,h,left,right,top,bottom}=wave;ctx.fillStyle='#b9c7d9';ctx.textAlign='right';ctx.fillText('±'+peak.toFixed(3)+' FS',right,13);ctx.textAlign='left';
+ for(let i=0;i<=4;i++){const y=top+(bottom-top)*i/4;ctx.strokeStyle='#324359';ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();ctx.fillText((peak*(1-i/2)).toFixed(3),0,y+4);}
+ for(let i=0;i<=4;i++){const x=left+(right-left)*i/4;ctx.fillText(String(-200+i*50)+'ms',x-15,h-6);}
+ ctx.strokeStyle='#4dd0e1';ctx.beginPath();for(let i=0;i<length;i++){const index=(micHead-length+i+MIC_CAPACITY)%MIC_CAPACITY,x=right-(length-1-i)/(MIC_RATE/5-1)*(right-left),y=top+(1-micRing[index]/peak)*(bottom-top)/2;if(i===0||micBreak[index])ctx.moveTo(x,y);else ctx.lineTo(x,y);}ctx.stroke();}
+ const {ctx,h,left,right,top,bottom}=micCanvas('micSpec');let maximum=0;for(let i=3;i<spectrum.length;i++)maximum=Math.max(maximum,spectrum[i]);
+ $('micPeak').textContent='peak '+Math.round(peakHz)+' Hz';ctx.fillStyle='#b9c7d9';
+ for(let i=1;i<=3;i++){const value=i/4,y=bottom-value*(bottom-top);ctx.strokeStyle='#324359';ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();ctx.fillText(value.toFixed(2),4,y+4);}
+ for(let i=0;i<=8;i++){const x=left+(right-left)*i/8;ctx.strokeStyle='#324359';ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();ctx.fillText(i===0?'0':i+'k',x-7,h-6);}
+ ctx.beginPath();ctx.moveTo(left,bottom);for(let i=0;i<spectrum.length;i++){const value=i>=3&&maximum>0?spectrum[i]/maximum:0;ctx.lineTo(left+i/(spectrum.length-1)*(right-left),bottom-value*(bottom-top));}ctx.lineTo(right,bottom);ctx.closePath();ctx.fillStyle='rgba(255,213,79,0.25)';ctx.fill();ctx.strokeStyle='#ffd54f';ctx.stroke();
+}
 function draw(now){
- if(now-rateStart>=1000){$('rate').textContent=device?.gatt.connected?(rateSamples*1000/(now-rateStart)).toFixed(1):'0';rateSamples=0;rateStart=now;}
+ if(now-rateStart>=1000){$('micRate').textContent=device?.gatt.connected?(micRateSamples*1000/(now-rateStart)).toFixed(0):'0';micRateSamples=0;$('rate').textContent=device?.gatt.connected?(rateSamples*1000/(now-rateStart)).toFixed(1):'0';rateSamples=0;rateStart=now;}
  const seconds=Number($('window').value),end=count?ring[(head+CAPACITY-1)%CAPACITY].t:0,start=end-seconds,visible=[];
  for(let i=0;i<count;i++){const sample=ring[(head-count+i+CAPACITY)%CAPACITY];if(sample.t>=start)visible.push(sample);}
  for(let panel=0;panel<6;panel++){
@@ -53,6 +105,7 @@ function draw(now){
   ctx.save();ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();ctx.strokeStyle=axes[panel][3];ctx.beginPath();let previous=null;
   for(const s of visible){const x=left+(s.t-start)/seconds*(right-left),y=top+(range-s.values[axis])/(2*range)*(bottom-top);if(!previous||s.gap||s.t-previous.t>0.002)ctx.moveTo(x,y);else ctx.lineTo(x,y);previous=s;}ctx.stroke();ctx.restore();
  }
+ drawMic();
  requestAnimationFrame(draw);
 }
 requestAnimationFrame(draw);
