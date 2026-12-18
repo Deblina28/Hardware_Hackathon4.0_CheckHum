@@ -1,0 +1,23 @@
+/* Platform seam: single acquisition task owns bus and USB writes. */
+#ifndef IMU_PLATFORM_H
+#define IMU_PLATFORM_H
+#include "mpu6050.h"
+/** @brief Initialize USB and I2C once, then run service on core 1.
+ * @param[in] run Non-null permanent task entry; must not return.
+ * @return true if task created; false on resource or initialization failure.
+ */
+bool imu_platform_launch(void (*run)(void));
+/** @brief Return permanent I2C/time callbacks; valid after platform launch. */
+mpu_io_t imu_platform_io(void);
+/** @brief Submit complete borrowed frame without waiting; buffer is copied.
+ * @param[in] bytes Non-null readable buffer, retained only during call.
+ * @param[in] length Frame size in bytes, 1..4096.
+ * @return true if admitted in full, false if no room or invalid.
+ */
+bool imu_platform_send(const void *bytes, size_t length);
+/** @brief Poll one USB command without waiting.
+ * @param[out] command Non-null one-byte destination.
+ * @return true when a byte was read; false otherwise.
+ */
+bool imu_platform_command(char *command);
+#endif

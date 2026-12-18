@@ -1,0 +1,14 @@
+/* Declarative Glyph wiring from Team53 rev11 and user-confirmed LED polarity. */
+#ifndef BOARD_H
+#define BOARD_H
+#include "app_config.h"
+#define BOARD_NAME "Glyph ESP32-S3 N4"
+#define BOARD_LED_ACTIVE_LEVEL 1
+#define BOARD_I2C_SDA_GPIO APP_I2C_SDA_GPIO
+#define BOARD_I2C_SCL_GPIO APP_I2C_SCL_GPIO
+#define BOARD_I2C_FREQ_HZ APP_I2C_FREQ_HZ
+#define BOARD_MPU_ADDRESS MPU_ADDR
+/* INT15 is wired but unused. GPIO0 and GPIO21 are never configured. */
+/** @brief Return the immutable board identity; performs no I/O. */
+const char *board_name(void);
+#endif

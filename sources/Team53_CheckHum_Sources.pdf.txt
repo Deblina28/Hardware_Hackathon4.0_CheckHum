@@ -1,0 +1,261 @@
+Extracted text from Team53_CheckHum_Sources.pdf (application/pdf). Auto-generated sidecar for AI search — edit the source document, not this file.
+
+[page 1]
+1   2   3   4   5   6   7   8
+
+A   A
+
+MCU   - Glyph   ESP32-S3   (HH4-GD004)   Sensors   - vibration   (on   board)
+
+J1
+U2   +3V3
+3.3V 1
++3V3   8 VCC
+
+GND   7 GND   SCK  6   I2S_SCK
+
+I2C_SCL   6 SCL
+SD  5   I2S_SD
+I2C_SDA   5 SDA
++3V3+3V3+3V3+3V3   4   4   I2S_WS
+U1U1   XDA   WS
+3 XCL
+LR 3
+3322   GND   2 AD0
+MPU_INT   1   Gsense-1CH-MIC   2
+INT   GND   GNDGND
+
+11 RESETRESET   GNDGND
+I2C_SCL   55   +3.3V+3.3V+3.3V+3.3V   GY-521 MPU-6050   MIC (ICS-43434  G-SENSE)
+B   D13D13   B
+I2C_SDA   66 D14D14
+
+MPU_INT   77 D15D15
+
+I2S_SCK   88 D16D16
+
+I2S_SD   99 D17D17   J2J2
+
+I2S_WS  1010D18D18   +3V3+3V3  11
+
+1111SCKSCK   OW_DQ   22   +3V3+3V3   R1   OW_DQ
+
+1212MOSIMOSI   GNDGND  33
+1313   4.7k
+MISOMISO
+1414uRxuRx
+
+1515uTxuTx   TEMP TEMP DS18B20 DS18B20 (VDD, (VDD, DQ, DQ, GND)GND)
+
+1717+BATT+BATT
+
+1818ENEN
+
+1919VBUSVBUS
+
+ISENSE  2020D10D10
+
+OW_DQ   2121D9D9
+
+2222D8D8
+
+2323D7D7
+
+2424D6D6
+
+2525D2D2
+
+2626D1{slash}BATT_MSRD1{slash}BATT_MSR
+C   2727   C
+SDASDA   Sound   + Temperature   (off-board,   wires  soldered   to pads   J1, J2)
+2828SCLSCL
+
+GNDGNDGNDGND
+161644
+
+Glyph Glyph ESP32-S3 ESP32-S3 (HH4-GD004)(HH4-GD004)   Rig   motor   supply   + current   sense   (ACS712T)
+
+GNDGNDGNDGND
+
+J3
+VM_IN   1   D1   MOT_D   11
+MOT_D   VM_IN   J4J4
+GND   2   GNDGND 22
+
+RIG 5V IN   M7 (1N4007   SMA)
+
+MOTOR MOTOR (via (via ACS712)ACS712)
+PWR_FLAG
+D   Order   #1AF567D3   only.   D
+R1 is NOT   in the order   (source   a 4.7k).   VM_IN   11
+LiPo 600   mAh plugs   into  the Glyph   battery  connector   (not  on this  board).   ISENSE   22   J5J5
+VM_IN   33
+GNDGND
+
+Not  used  from the order:   BO wheel,   9 spare   M7 diodes.
+No motor   driver ordered:   motor   runs  at fixed  speed.   ACS712 ACS712 LEAD LEAD (VCC, (VCC, OUT, OUT, GND)GND)
+
+Rig GND is joined   to puck GND (needed   for the ACS712   output).
+J3 polarity  matters:   pin 1 = +5 V (red).
+J1-J4   are  plain  solder  pads  (no  terminals).
+
++3V3   Motor  current:
+
+PWR_FLAG   J3 -> D1 -> J4.1   -> off-board   ACS712   IP- -> IP+ -> motor   + ; motor   - -> J4.2.   ACS712   VCC/OUT/GND   on  J5.
+
+E   H1   H2   H3   H4   H5   H6   H7   E
+M3   M2   M2   M2   M2   M3   M3   PWR_FLAG   Reversed   through   the  sensor  on purpose:   OUT   = VCC/2   - 0.185   V/A (5 A part),
+
+GND   so ISENSE   never  exceeds   ~2.6 V.
+
+PCB Cupid   Hardware   Hackathon   4.0 - Team   53
+
+Sheet: /
+File: mech-ecg-hardware   (1).kicad_sch
+Title:  machine_ecg   - mech-ecg-hardware   (order   #1AF567D3   parts,   off-board   ACS712T   current   sense)
+
+Size: A3   Date: 2026-12-16   Rev:  11
+KiCad  E.D.A. 10.0.8   Id: 1/1
+F   1   2   3   4   5   6   7   8   F
+
+[page 2]
+machine_health: breadboard wiring (per the ﬁnal
+Team53_Thupid PCB)
+
+Source: the ﬁnal schematic   hardware/mech-ecg-hardware.kicad_sch   (netlist exported with kicad-cli) and the
+submitted Gerbers in   gerbers/   (also  Team53_Thupid.zip   , 17 Dec, 12:26). They agree pin for pin. The pad-to-
+net map was read from the copper layer. The Glyph pins are the same as   mech-ecg-hardware   rev 11, so only
+the J1 and U2 pin numbers changed.
+
+Images: -   images/1_breadboard_signals.png   : signals - images/2_motor_power.png   : rig power and current
+sense
+
+Glyph ESP32-S3 on the breadboard
+
+Solder the male headers to the Glyph.
+Push it across the centre gap with USB to the left: the 12-pin row (SCL … BAT) goes in row c and the
+16-pin row (GND … RST) in row h. The antenna end is at column 21.
+3V3 (column 7, row j) → red (+) rail. GND (column 9, row j) → blue (−) rail. Bridge the bottom rails to the
+top rails at columns 1 and 2.
+The schematic does not use the Glyph's SDA/SCL pads (IO4/IO5). I2C runs on D13/D14.
+
+Netlist → breadboard
+
+Net   Glyph pad   Breadboard   Goes to
+(schematic)   (GPIO)   hole
++3V3   pads 2, 3   col 7 j → + rail   GY-521 VCC, mic 3.3V, DS18B20 red, R1
+GND   pads 4, 16   col 9 j → − rail   GY-521 GND + AD0, mic GND + L/R, DS18B20 black, ACS712
+GND, rig GND
+/I2C_SCL   pad 5 D13   col 10 i   GY-521 SCL (U2.6)
+(IO13)
+/I2C_SDA   pad 6 D14   col 11 i   GY-521 SDA (U2.5)
+(IO14)
+/MPU_INT   pad 7 D15   col 12 i   GY-521 INT (U2.1)
+(IO15)
+/I2S_SCK   pad 8 D16   col 13 i   mic SCK (J1.6)
+(IO16)
+/I2S_SD   pad 9 D17   col 14 i   mic SD (J1.5)
+(IO17)
+/I2S_WS   pad 10 D18   col 15 i   mic WS (J1.4)
+(IO18)
+/OW_DQ   pad 21 D9 (IO9)   col 14 a   DS18B20 yellow. R1 = two 2.2k in series from col 14 b to the +
+rail
+/ISENSE   pad 20 D10   col 13 a   ACS712 OUT (J5.2)
+(IO10)
+
+Not connected on the schematic: XDA and XCL on the GY-521, and these Glyph pads: RESET, EN, VBUS,
++BATT, D1/BATT_MSR, D2, D6, D7, D8, SCK, MOSI, MISO, uRx, uTx, SDA, SCL.
+
+Rig power and current (image 2)
+
+[page 3]
+J3 +5 V (USB charger, red) →  D1 M7 anode. D1 cathode (MOT_D, J4.1) →  ACS712 IP− →  IP+ →
+motor +.
+Motor − →  J4.2 = GND.
+ACS712 VCC = VM_IN: the 5 V before D1, not 3V3. ACS712 GND →  GND.
+Rig GND and the breadboard GND must be joined. Without that, the ACS712 output means nothing.
+The current enters IP−, so OUT = VCC/2 − 0.185 V/A. It stays below about 2.6 V, so it can go straight to
+IO10 (no divider). The ﬁrmware uses ACS_REVERSED 1 .
+There is no motor driver, so the motor runs at a ﬁxed speed whenever the charger is plugged in. The
+charger unplugged means the ACS712 is unpowered: the ﬁrmware reads it as "rig off" and reports IDLE.
+D1 is an SMA (SMD) part. On a breadboard use an axial 1N4007, or solder short leads to the M7.
+The 2-pin screw terminals from the order are handy for J3 (charger) and J4 (motor).
+Mounting
+GY-521: on the PCB it is screwed down with M2 screws. On the breadboard setup, screw or glue it to
+the motor plate instead, or it only measures the table.
+DS18B20 probe: tape or clamp it to the motor can.
+Mic: 1–3 cm from the motor, sound port facing it.
+ACS712 module: taped to the motor body (it has no mounting holes).
+R1 (DS18B20 pull-up): two 2.2k in series
+The schematic's R1 is 4.7k, which is not in order #1AF567D3. Use two 2.2k in series = 4.4k. Wire them like
+this: 1. Twist one leg of each resistor together (solder the twist if you can). They now act as one 4.4k resistor. 2.
+Put one free end in col 14 b (the IO9 / DS18B20 yellow column). 3. Put the other free end in the top + rail
+(3V3).
+Or use an empty column as the middle node. Not a column the Glyph's pins sit in: those columns are already
+connected to Glyph pins.
+Do not put them in parallel. That gives 1.1k, which is stronger than this needs. A single 2.2k on its own also
+works on a short probe cable.
+Final PCB (Team53_Thupid): what to check when it arrives
+Part Header on the PCB Notes
+Mic J1 left to right: 3V3 (square pad), GND,
+GND (L/R), WS, SD, SCK
+Same as the G-Sense module's printed order VCC GND
+L/R WS SD SCK. Plug it in with VCC in the square pad.
+GY-521 U2 top to bottom: VCC, GND, SCL, SDA,
+XDA, XCL, AD0 (GND), INT (square pad)
+Chip side up, header on the left. AD0 is grounded, so the
+address is 0x68.
+Current
+sensor J5
+5V, OUT, GND Wire pads, labelled V / O / G on the bottom.
+DS18B20 J2 3V3, DQ, GND Wire pads, labelled V / D / G on the bottom. R1 4.7k is
+between 3V3 and DQ.
+Rig J3 / J4 J3: + 5V, −. J4: MOT +, −
+Known silkscreen problems on the submitted board (cosmetic, the copper is right): - The bottom-side mic
+letters "V C D W G G" are shifted and do not sit under the right pads. Use the top side: the square pad is VCC.
+- "Team 53: THUPID" is not on the board.
+PCB Cupid's own KiCad library for this mic lists the pins as VCC SCK SD WS LR GND. That is wrong for the
+real module; trust the printed labels.
+
+[page 4]
+Current sensor (ACS712T-05B on J5), per the schematic
+
+No motor driver: the motor runs at a ﬁxed speed straight of   f the 5 V charger, and the puck only measures and
+ﬂags.
+
+Current path: J3 +5V → D1 (M7) → J4.1 → ACS712 IP− → IP+ → motor + → motor − → J4.2 (GND).
+ACS712 power and output: VCC from VM_IN (5 V, before D1) on J5.1, OUT on J5.2 to IO10, GND on
+J5.3.
+Current enters IP−, so OUT = VCC/2 − 0.185 V/A. That is about 2.5 V at 0 A, going down as current
+rises, so IO10 stays below 3.3 V. If IP+ and IP− are swapped, OUT rises instead. It stays under about
+2.7 V at BO-motor currents and the ﬁrmware still works, because it uses the size of the current, not its
+sign. The live value then shows as negative.
+Charger unplugged: the ACS712 is unpowered, OUT reads about 0 V, and the puck reports IDLE.
+Zero the sensor once: charger on, motor disconnected, serial   zero   (or ZERO CURRENT in the
+dashboard). The zero is saved.
+Check J3 polarity before plugging in the charger. D1 protects only the motor. The ACS712 is
+powered before D1, so a reversed charger destroys it.
+Power the Glyph (USB-C or LiPo) before or together with the charger. Otherwise the ACS712 output
+(about 2.5 V) feeds into an unpowered IO10.
+A running BO motor draws only about 0.1–0.2 A (20–40 mV), so the ﬁrmware averages 32   ADC reads
+per sample. JAM triggers above 0.6 A before a baseline exists, and above 1.8 × the learned running
+current after.
+
+Current sensor and rig on the breadboard (image 1, right side)
+
+The 5 V rig never goes on the rails: the rails are 3V3 and GND only. Use two free columns in the top half.
+
+Step   From   To   Schematic
+1   charger red (+5 V)   col 26 e   J3.1 → VM_IN
+2   charger black   bottom − rail (col 29)   J3.2 → GND (rig GND = puck GND)
+3   1N4007 anode   col 26 c   D1 A on VM_IN
+4   1N4007 cathode (stripe)   col 29 c   D1 K on MOT_D
+5   col 26 a   ACS712 VCC   J5.1, 5 V from VM_IN (not 3V3)
+6   ACS712 OUT   col 13 a (IO10)   J5.2 → ISENSE
+7   ACS712 GND   top − rail   J5.3 → GND
+8   col 29 a   ACS712 IP− screw terminal   J4.1 → IP−
+9   ACS712 IP+ screw terminal   motor +   IP+ → motor +
+10   motor −   top − rail (col 29)   J4.2 → GND
+
+Check the charger polarity with a multimeter before step 1. Power the Glyph from USB-C ﬁrst, then plug in the
+charger. Then send   zero   with the motor lead out of IP−.
