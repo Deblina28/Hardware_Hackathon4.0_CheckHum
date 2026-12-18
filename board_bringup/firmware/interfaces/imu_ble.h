@@ -1,0 +1,19 @@
+/* Nonblocking BLE seam; packet buffers are borrowed only during submit. */
+#ifndef IMU_BLE_H
+#define IMU_BLE_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+/** @brief Initialize BLE once; false leaves USB operation available. */
+bool imu_ble_start(void);
+/** @brief Submit a copied packet without waiting; false means skipped/dropped.
+ * @param[in] packet Readable 118-byte encoded packet, not retained.
+ * @param[in] length Must equal APP_BLE_PACKET_BYTES.
+ * @return true if admitted to bounded queue, not proof of delivery.
+ */
+bool imu_ble_submit(const uint8_t *packet, size_t length);
+/** @brief Report whether advertising has successfully started at least once. */
+bool imu_ble_advertised(void);
+/** @brief Return count of successful NimBLE notification submissions, not ACKs. */
+uint32_t imu_ble_sent(void);
+#endif

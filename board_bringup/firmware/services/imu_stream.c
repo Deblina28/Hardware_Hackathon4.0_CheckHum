@@ -2,6 +2,8 @@
 #include "imu_stream.h"
 #include "imu_platform.h"
 #include "app_config.h"
+#include "imu_ble.h"
+#include "imu_ble_packet.h"
 #include <stdio.h>
 #include <inttypes.h>
 #include <string.h>
@@ -65,10 +67,14 @@ static void output_block(const mpu_block_t *block)
 {
     uint8_t flags=(uint8_t)(block->flags | (output_gap ? FLAG_GAP : 0) |
                             (output_first ? FLAG_FIRST : 0));
+    const uint16_t sequence=imu_seq++;
+    uint8_t ble_packet[APP_BLE_PACKET_BYTES];
+    size_t ble_length=imu_ble_encode(ble_packet,sizeof(ble_packet),block,sequence,block->flags);
+    if (ble_length != 0U) { (void)imu_ble_submit(ble_packet,ble_length); }
     bool accepted=false;
     if (binary_mode) {
         uint8_t frame[FRAME_BYTES];
-        frame_header(frame,PKT_IMU,flags,imu_seq++,block->t0_us,IMU_PKT_SAMPLES);
+        frame_header(frame,PKT_IMU,flags,sequence,block->t0_us,IMU_PKT_SAMPLES);
         for (size_t i=0; i < IMU_PKT_SAMPLES; ++i) {
             for (size_t axis=0; axis < 6U; ++axis) {
                 put16(frame+HEADER_BYTES+i*IMU_SAMPLE_BYTES+axis*2U,
@@ -126,10 +132,20 @@ static void run_stream(void)
 {
     io=imu_platform_io();
     (void)send_record(header,sizeof(header)-1U);
+    const bool ble_started=imu_ble_start();
+    bool ble_announced=false;
+    if (!ble_started) {
+        static const char error[]="# BLE initialization failed; USB continues\n";
+        (void)send_record(error,sizeof(error)-1U);
+    }
     uint64_t retry_us=0;
     uint64_t status_us=io.now_us();
     bool attempted=false;
     for (;;) {
+        if (!ble_announced && imu_ble_advertised()) {
+            static const char message[]="# BLE advertising as MECG-IMU\n";
+            if (!binary_mode) { ble_announced=send_record(message,sizeof(message)-1U); }
+        }
         commands();
         uint64_t now=io.now_us();
         if (!ready && (!attempted || ((now-retry_us) >= APP_RETRY_US))) {

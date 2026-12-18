@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>machine_ecg: IMU accelerometer over BLE</title>
+<style>
+body{background:#111827;color:#e5e7eb;font:16px system-ui;margin:24px}h1{font-size:24px}button,select{background:#263449;color:white;border:1px solid #64748b;border-radius:6px;padding:9px;margin:5px}.cards{display:flex;gap:12px;flex-wrap:wrap;margin:20px 0}.card{background:#1f2937;padding:15px;min-width:115px;border-radius:8px}.value{display:block;font:24px monospace;margin-top:8px}canvas{width:100%;height:420px;background:#0b1220;border-radius:8px}#message{min-height:24px;color:#fbbf24}.legend{margin:12px}.x{color:#f87171}.y{color:#4ade80}.z{color:#60a5fa}
+</style>
+<h1>machine_ecg: IMU accelerometer over BLE</h1>
+<button id="connect">Connect</button><span id="state">Disconnected</span>
+<div id="message"></div><div class="cards">
+<div class="card">X (g)<span class="value" id="x">—</span></div>
+<div class="card">Y (g)<span class="value" id="y">—</span></div>
+<div class="card">Z (g)<span class="value" id="z">—</span></div>
+<div class="card">|a| (g)<span class="value" id="magnitude">—</span></div>
+<div class="card">Sample rate (Hz)<span class="value" id="rate">0</span></div>
+<div class="card">Lost / total packets<span class="value" id="loss">0 / 0</span></div></div>
+<label>Window <select id="window"><option>2</option><option selected>5</option><option>10</option></select> s</label>
+<label>Range <select id="range"><option value="auto">auto</option><option value="1">±1 g</option><option value="2">±2 g</option><option value="4">±4 g</option></select></label>
+<div class="legend"><span class="x">X</span> · <span class="y">Y</span> · <span class="z">Z</span></div>
+<canvas id="plot"></canvas><p>Chrome/Edge with Web Bluetooth on HTTPS or localhost. Acceleration: 8192 counts/g. Notifications require ATT MTU ≥121. No pairing or encryption is required by the firmware.</p>
+<script>
+'use strict';
+const SERVICE='6e400001-b5a3-f393-e0a9-e50e24dcca9e', CHARACTERISTIC='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const $=id=>document.getElementById(id), capacity=10000, samples=new Array(capacity);
+let device=null, characteristic=null, busy=false, head=0, count=0, previousSeq=null, previousRaw=null, previousFirst=false, timeline=0, received=0, lost=0, rateSamples=0, rateStart=performance.now();
+
+function clearCapture(){head=0;count=0;previousSeq=null;previousRaw=null;previousFirst=false;timeline=0;received=0;lost=0;rateSamples=0;rateStart=performance.now();for(const id of ['x','y','z','magnitude'])$(id).textContent='—';$('loss').textContent='0 / 0';$('rate').textContent='0';}
+function packet(event){
+ const v=event.target.value;
+ if(v.byteLength!==118||v.getUint8(0)!==1||v.getUint16(8,true)!==18){$('message').textContent='Ignored malformed IMU notification';return;}
+ const flags=v.getUint8(1),seq=v.getUint16(2,true),raw=v.getUint32(4,true),first=!!(flags&2);
+ // A new FIRST marks an acquisition restart, independent of USB delivery.
+ const restarted=first&&!previousFirst;
+ if(previousSeq!==null&&!restarted){const delta=(seq-previousSeq+65536)%65536;if(delta===0||delta>32768){return;}lost+=delta-1;}
+ if(restarted){previousRaw=null;count=0;head=0;}
+ if(previousRaw===null){timeline=raw;}else{const elapsed=(raw-previousRaw+4294967296)%4294967296;if(elapsed>2147483648){count=0;head=0;timeline=raw;}else{timeline+=elapsed;}}
+ previousSeq=seq;previousRaw=raw;previousFirst=first;received++;
+ for(let i=0;i<18;i++){const offset=10+i*6;const s={t:(timeline+i*1000)/1e6,x:v.getInt16(offset,true)/8192,y:v.getInt16(offset+2,true)/8192,z:v.getInt16(offset+4,true)/8192,gap:i===0&&!!(flags&3)};samples[head]=s;head=(head+1)%capacity;count=Math.min(capacity,count+1);}
+ const last=samples[(head+capacity-1)%capacity];for(const axis of ['x','y','z'])$(axis).textContent=last[axis].toFixed(3);$('magnitude').textContent=Math.hypot(last.x,last.y,last.z).toFixed(3);
+ $('loss').textContent=`${lost} / ${received+lost}`;rateSamples+=18;
+}
+function disconnected(){if(characteristic){characteristic.removeEventListener('characteristicvaluechanged',packet);}characteristic=null;$('connect').textContent='Connect';$('state').textContent='Disconnected';$('rate').textContent='0';}
+$('connect').onclick=async()=>{
+ if(busy)return;
+ if(device?.gatt.connected){device.gatt.disconnect();return;}
+ busy=true;$('connect').disabled=true;
+ try{
+  $('message').textContent='';
+  if(device)device.removeEventListener('gattserverdisconnected',disconnected);
+  device=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]},{namePrefix:'MECG'}],optionalServices:[SERVICE]});
+  device.addEventListener('gattserverdisconnected',disconnected);
+  const server=await device.gatt.connect(),service=await server.getPrimaryService(SERVICE);
+  characteristic=await service.getCharacteristic(CHARACTERISTIC);clearCapture();
+  characteristic.addEventListener('characteristicvaluechanged',packet);await characteristic.startNotifications();
+  $('connect').textContent='Disconnect';$('state').textContent='Connected — accel notifications';
+ }catch(error){$('message').textContent=error.message;if(device?.gatt.connected)device.gatt.disconnect();disconnected();}
+ finally{busy=false;$('connect').disabled=false;}
+};
+if(!navigator.bluetooth){$('message').textContent='Web Bluetooth is not available. Use supported Chrome/Edge on HTTPS or localhost.';$('connect').disabled=true;}
+const canvas=$('plot'),ctx=canvas.getContext('2d');
+function draw(now){
+ if(now-rateStart>=1000){const elapsed=(now-rateStart)/1000;$('rate').textContent=device?.gatt.connected?(rateSamples/elapsed).toFixed(1):'0';rateSamples=0;rateStart=now;}
+ const dpr=window.devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight;
+ if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);}
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+ const left=65,right=w-15,top=20,bottom=h-35,seconds=Number($('window').value),last=count?samples[(head+capacity-1)%capacity].t:0,start=last-seconds;
+ let visible=[];for(let i=0;i<count;i++){const s=samples[(head-count+i+capacity)%capacity];if(s.t>=start)visible.push(s);}
+ let range=Number($('range').value);if(!range){range=1;for(const s of visible)range=Math.max(range,Math.abs(s.x)*1.1,Math.abs(s.y)*1.1,Math.abs(s.z)*1.1);range=Math.ceil(range*2)/2;}
+ ctx.font='12px monospace';ctx.lineWidth=1;
+ for(let i=0;i<=8;i++){const value=range-i*range/4,y=top+(bottom-top)*i/8;ctx.strokeStyle='#28364b';ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();ctx.fillStyle='#b8c4d5';ctx.fillText(value.toFixed(2)+' g',3,y+4);}
+ for(let i=0;i<=5;i++){const x=left+(right-left)*i/5;ctx.strokeStyle='#28364b';ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();ctx.fillStyle='#b8c4d5';ctx.fillText(((i/5-1)*seconds).toFixed(1)+'s',x-15,h-10);}
+ ctx.save();ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();
+ for(const [axis,color]of [['x','#f87171'],['y','#4ade80'],['z','#60a5fa']]){ctx.strokeStyle=color;ctx.beginPath();let previous=null;for(const s of visible){const x=left+(s.t-start)/seconds*(right-left),y=top+(range-s[axis])/(2*range)*(bottom-top);if(!previous||s.gap||s.t-previous.t>0.002)ctx.moveTo(x,y);else ctx.lineTo(x,y);previous=s;}ctx.stroke();}ctx.restore();requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script></html>
