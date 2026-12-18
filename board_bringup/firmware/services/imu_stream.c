@@ -9,6 +9,9 @@
 #include <string.h>
 #include <math.h>
 #include "mic_capture.h"
+#include "temp_capture.h"
+static uint16_t temp_sequence;
+static bool temp_usb_gap;
 static bool mic_usb_gap=true;
 static uint64_t mic_square_sum, mic_sample_count;
 static uint32_t mic_peak;
@@ -97,6 +100,43 @@ static void drain_mic(void)
         } else { mic_usb_gap=true; }
     }
 }
+/* I2C is exclusively owned here, including die-temperature reads. */
+static void output_temperature(void)
+{
+    temp_reading_t reading;
+    if (!temp_capture_pop(&reading)) { return; }
+    uint16_t sequence=temp_sequence++;
+    if (!wanted) { temp_usb_gap=true; return; }
+    uint8_t bytes[2];
+    int16_t die=TEMP_INVALID;
+    if (io.read(0x41,bytes,sizeof(bytes))) {
+        uint16_t value=(uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
+        die=(int16_t)(value <= INT16_MAX ? (int32_t)value : (int32_t)value-65536);
+    }
+    uint8_t flags=(uint8_t)(reading.flags | (die == TEMP_INVALID ? FLAG_FAULT : 0));
+    uint8_t frame[16];
+    frame_header(frame,PKT_TEMP,flags,sequence,reading.t_us,2U);
+    put16(frame+12,(uint16_t)reading.raw); put16(frame+14,(uint16_t)die);
+    (void)imu_ble_submit(frame+2,14U);
+    bool sent=false;
+    if (binary_mode) {
+        frame[3]=(uint8_t)(flags | (temp_usb_gap ? FLAG_GAP : 0));
+        sent=imu_platform_send(frame,sizeof(frame));
+    } else {
+        char text[160];
+        double die_c=die == TEMP_INVALID ? 0.0 : (double)die/340.0+36.53;
+        int length;
+        if (reading.raw == TEMP_INVALID) {
+            length=snprintf(text,sizeof(text),
+                "# TEMP probe=INVALID (no probe or CRC error, errors=%" PRIu32 ") mpu_die=%.1fC\n",reading.errors,die_c);
+        } else {
+            length=snprintf(text,sizeof(text),"# TEMP probe=%.2fC mpu_die=%.1fC\n",(double)reading.raw/16.0,die_c);
+        }
+        if ((length > 0) && ((size_t)length < sizeof(text))) { sent=imu_platform_send(text,(size_t)length); }
+    }
+    if (!sent) { ++uart_drops; temp_usb_gap=true; }
+    else if (binary_mode) { temp_usb_gap=false; }
+}
 /* Entire 18-sample CSV block is admitted or rejected, never individual lines. */
 static void output_block(const mpu_block_t *block)
 {
@@ -167,6 +207,11 @@ static void run_stream(void)
 {
     io=imu_platform_io();
     (void)send_record(header,sizeof(header)-1U);
+    const bool temperature_started=temp_capture_start();
+    const char *temperature_message=temperature_started ?
+        "# temp: DS18B20 on 1-Wire, GPIO9, 1 Hz\n" :
+        "# ERROR: temperature task failed to start\n";
+    (void)send_record(temperature_message,strlen(temperature_message));
     const bool mic_started=mic_capture_start();
     const char *mic_message=mic_started ?
         "# mic: ICS-43434 16 kHz left slot, SCK=16 WS=18 SD=17\n" :
@@ -187,6 +232,7 @@ static void run_stream(void)
             if (!binary_mode) { ble_announced=send_record(message,sizeof(message)-1U); }
         }
         commands();
+        output_temperature();
         drain_mic();
         uint64_t now=io.now_us();
         if (!ready && (!attempted || ((now-retry_us) >= APP_RETRY_US))) {

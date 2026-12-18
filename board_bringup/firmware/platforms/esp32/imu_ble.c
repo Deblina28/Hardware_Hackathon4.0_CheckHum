@@ -18,6 +18,15 @@
 /* Generation in upper bits prevents queued data crossing connection/subscription epochs. */
 static atomic_uint link_state;
 static atomic_uint mic_link_state;
+static atomic_uint temp_link_state;
+static uint16_t temp_handle;
+static const ble_uuid128_t temp_uuid=BLE_UUID128_INIT(
+    0x9e,0xca,0xdc,0x24,0x0e,0xe5,0xa9,0xe0,0x93,0xf3,0xa3,0xb5,0x04,0x00,0x40,0x6e);
+static atomic_uint *packet_state(uint8_t type)
+{
+    if (type == PKT_TEMP) { return &temp_link_state; }
+    return type == PKT_MIC ? &mic_link_state : &link_state;
+}
 static uint16_t mic_handle;
 static atomic_uint sent_count;
 static atomic_bool advertised;
@@ -25,7 +34,7 @@ static uint16_t value_handle;
 static uint8_t address_type;
 static QueueHandle_t queue;
 static bool initialized;
-typedef struct { unsigned epoch; uint16_t length; bool mic; uint8_t bytes[APP_MIC_BLE_BYTES]; } queued_packet_t;
+typedef struct { unsigned epoch; uint16_t length; uint8_t type; uint8_t bytes[APP_MIC_BLE_BYTES]; } queued_packet_t;
 static const ble_uuid128_t mic_uuid=BLE_UUID128_INIT(
     0x9e,0xca,0xdc,0x24,0x0e,0xe5,0xa9,0xe0,0x93,0xf3,0xa3,0xb5,0x03,0x00,0x40,0x6e);
 static const ble_uuid128_t service_uuid=BLE_UUID128_INIT(
@@ -44,7 +53,9 @@ static const struct ble_gatt_chr_def characteristics[]={
     {.uuid=&characteristic_uuid.u,.access_cb=deny_access,
      .flags=BLE_GATT_CHR_F_NOTIFY,.val_handle=&value_handle},
     {.uuid=&mic_uuid.u,.access_cb=deny_access,
-     .flags=BLE_GATT_CHR_F_NOTIFY,.val_handle=&mic_handle}, {0}
+     .flags=BLE_GATT_CHR_F_NOTIFY,.val_handle=&mic_handle},
+    {.uuid=&temp_uuid.u,.access_cb=deny_access,
+     .flags=BLE_GATT_CHR_F_NOTIFY,.val_handle=&temp_handle}, {0}
 };
 static const struct ble_gatt_svc_def services[]={
     {.type=BLE_GATT_SVC_TYPE_PRIMARY,.uuid=&service_uuid.u,.characteristics=characteristics}, {0}
@@ -75,6 +86,8 @@ static void invalidate_link(void)
     atomic_store(&link_state,(old+2U)&~1U);
     old=atomic_load(&mic_link_state);
     atomic_store(&mic_link_state,(old+2U)&~1U);
+    old=atomic_load(&temp_link_state);
+    atomic_store(&temp_link_state,(old+2U)&~1U);
 }
 static int gap_event(struct ble_gap_event *event, void *argument)
 {
@@ -93,8 +106,9 @@ static int gap_event(struct ble_gap_event *event, void *argument)
     case BLE_GAP_EVENT_DISCONNECT:
         invalidate_link(); advertise(); break;
     case BLE_GAP_EVENT_SUBSCRIBE:
-        if ((event->subscribe.attr_handle == value_handle) || (event->subscribe.attr_handle == mic_handle)) {
-            atomic_uint *state=event->subscribe.attr_handle == mic_handle ? &mic_link_state : &link_state;
+        if ((event->subscribe.attr_handle == value_handle) || (event->subscribe.attr_handle == mic_handle) || (event->subscribe.attr_handle == temp_handle)) {
+            atomic_uint *state=event->subscribe.attr_handle == temp_handle ? &temp_link_state :
+                (event->subscribe.attr_handle == mic_handle ? &mic_link_state : &link_state);
             unsigned next=(atomic_load(state)+2U)&~1U;
             atomic_store(state,next | (event->subscribe.cur_notify != 0 ? 1U : 0U));
         }
@@ -128,12 +142,12 @@ static void notify_task(void *argument)
     queued_packet_t packet;
     for (;;) {
         if (xQueueReceive(queue,&packet,portMAX_DELAY) != pdTRUE) { continue; }
-        if ((packet.epoch != atomic_load(packet.mic ? &mic_link_state : &link_state)) ||
+        if ((packet.epoch != atomic_load(packet_state(packet.type))) ||
             (atomic_load(&negotiated_mtu) < (unsigned)packet.length+3U)) { continue; }
         struct os_mbuf *buffer=ble_hs_mbuf_from_flat(packet.bytes,packet.length);
         if (buffer == NULL) { continue; }
         /* notify_custom consumes the mbuf on both success and failure. */
-        int result=ble_gatts_notify_custom((uint16_t)atomic_load(&connection),packet.mic ? mic_handle : value_handle,buffer);
+        int result=ble_gatts_notify_custom((uint16_t)atomic_load(&connection),packet.type == PKT_TEMP ? temp_handle : (packet.type == PKT_MIC ? mic_handle : value_handle),buffer);
         if (result == 0) { atomic_fetch_add(&sent_count,1U); }
     }
 }
@@ -164,13 +178,18 @@ bool imu_ble_start(void)
 bool imu_ble_submit(const uint8_t *packet, size_t length)
 {
     if ((packet == NULL) || (length == 0U)) { return false; }
-    bool mic=packet[0] == PKT_MIC;
-    if ((mic && (length != APP_MIC_BLE_BYTES)) ||
-        (!mic && ((packet[0] != PKT_IMU) || (length != APP_BLE_PACKET_BYTES)))) { return false; }
-    unsigned epoch=atomic_load(mic ? &mic_link_state : &link_state);
+    size_t expected;
+    switch (packet[0]) {
+    case PKT_IMU: expected=APP_BLE_PACKET_BYTES; break;
+    case PKT_MIC: expected=APP_MIC_BLE_BYTES; break;
+    case PKT_TEMP: expected=14U; break;
+    default: return false;
+    }
+    if (length != expected) { return false; }
+    unsigned epoch=atomic_load(packet_state(packet[0]));
     if ((queue == NULL) || ((epoch&1U) == 0U) ||
         (atomic_load(&negotiated_mtu) < length+3U)) { return false; }
-    queued_packet_t item={.epoch=epoch,.length=(uint16_t)length,.mic=mic};
+    queued_packet_t item={.epoch=epoch,.length=(uint16_t)length,.type=packet[0]};
     memcpy(item.bytes,packet,length);
     return xQueueSend(queue,&item,0) == pdTRUE;
 }

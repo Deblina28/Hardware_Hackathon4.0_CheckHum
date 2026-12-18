@@ -8,6 +8,8 @@
 #define BOARD_I2C_SCL_GPIO APP_I2C_SCL_GPIO
 #define BOARD_I2C_FREQ_HZ APP_I2C_FREQ_HZ
 #define BOARD_MPU_ADDRESS MPU_ADDR
+/* PCB R1 external 4.7k pull-up; open-drain bus, no internal pulls. */
+#define BOARD_OW_GPIO APP_OW_GPIO
 #define BOARD_I2S_SCK_GPIO APP_I2S_SCK_GPIO
 #define BOARD_I2S_WS_GPIO APP_I2S_WS_GPIO
 #define BOARD_I2S_SD_GPIO APP_I2S_SD_GPIO
