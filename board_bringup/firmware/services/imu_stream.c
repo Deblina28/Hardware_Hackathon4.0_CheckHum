@@ -7,6 +7,11 @@
 #include <stdio.h>
 #include <inttypes.h>
 #include <string.h>
+#include <math.h>
+#include "mic_capture.h"
+static bool mic_usb_gap=true;
+static uint64_t mic_square_sum, mic_sample_count;
+static uint32_t mic_peak;
 enum { HEADER_BYTES=12, FRAME_BYTES=228, TEXT_BYTES=2048, STATUS_BYTES=20 };
 static mpu_t sensor;
 static bool binary_mode, ready, wanted=true, output_gap, output_first=true;
@@ -51,15 +56,45 @@ static void status_now(void)
         put16(frame+28,rate); frame[30]=stats->who_am_i;
         (void)send_record(frame,sizeof(frame));
     } else {
-        char text[192];
+        char text[320];
         int length=snprintf(text,sizeof(text),
             "# STAT samples=%" PRIu32 " rate=%u.%uHz overflow=%" PRIu32
-            " uart_drop=%" PRIu32 " sync_err=%" PRIu32 " who=0x%02x\n",
+            " uart_drop=%" PRIu32 " sync_err=%" PRIu32 " who=0x%02x mic_pkts=%" PRIu32 " mic_drop=%" PRIu32 " mic_rms=%u mic_peak=%u\n",
             stats->samples,(unsigned)(rate/10U),(unsigned)(rate%10U),
-            stats->overflows,uart_drops,stats->sync_errors,(unsigned)stats->who_am_i);
+            stats->overflows,uart_drops,stats->sync_errors,(unsigned)stats->who_am_i,
+            mic_capture_packets(),mic_capture_drops(),
+            mic_sample_count != 0U ? (unsigned)(sqrt((double)mic_square_sum/(double)mic_sample_count)+0.5) : 0U,
+            (unsigned)mic_peak);
+        mic_square_sum=0; mic_sample_count=0; mic_peak=0;
         if ((length > 0) && ((size_t)length < sizeof(text))) {
             (void)send_record(text,(size_t)length);
         }
+    }
+}
+/* Drain a bounded snapshot so new capture cannot starve IMU processing. */
+static void drain_mic(void)
+{
+    mic_packet_t packet;
+    for (unsigned queued=0; (queued < APP_MIC_QUEUE_PACKETS) && mic_capture_pop(&packet); ++queued) {
+        for (size_t i=0; i < MIC_PKT_SAMPLES; ++i) {
+            int32_t sample=packet.samples[i];
+            uint32_t magnitude=(uint32_t)(sample < 0 ? -sample : sample);
+            if (mic_square_sum > UINT64_MAX-1073741824ULL) {
+                mic_square_sum/=2U; mic_sample_count/=2U;
+            }
+            mic_square_sum+=(uint64_t)magnitude*magnitude; ++mic_sample_count;
+            if (magnitude > mic_peak) { mic_peak=magnitude; }
+        }
+        if (!wanted) { mic_usb_gap=true; continue; }
+        uint8_t frame[12U+MIC_PKT_SAMPLES*2U];
+        frame_header(frame,PKT_MIC,packet.flags,packet.seq,packet.t0_us,MIC_PKT_SAMPLES);
+        for (size_t i=0; i < MIC_PKT_SAMPLES; ++i) { put16(frame+12U+i*2U,(uint16_t)packet.samples[i]); }
+        (void)imu_ble_submit(frame+2U,sizeof(frame)-2U);
+        if (binary_mode) {
+            frame[3]=(uint8_t)(packet.flags | (mic_usb_gap ? FLAG_GAP : 0));
+            if (imu_platform_send(frame,sizeof(frame))) { mic_usb_gap=false; }
+            else { ++uart_drops; mic_usb_gap=true; }
+        } else { mic_usb_gap=true; }
     }
 }
 /* Entire 18-sample CSV block is admitted or rejected, never individual lines. */
@@ -132,6 +167,11 @@ static void run_stream(void)
 {
     io=imu_platform_io();
     (void)send_record(header,sizeof(header)-1U);
+    const bool mic_started=mic_capture_start();
+    const char *mic_message=mic_started ?
+        "# mic: ICS-43434 16 kHz left slot, SCK=16 WS=18 SD=17\n" :
+        "# ERROR: I2S mic init failed\n";
+    (void)send_record(mic_message,strlen(mic_message));
     const bool ble_started=imu_ble_start();
     bool ble_announced=false;
     if (!ble_started) {
@@ -147,6 +187,7 @@ static void run_stream(void)
             if (!binary_mode) { ble_announced=send_record(message,sizeof(message)-1U); }
         }
         commands();
+        drain_mic();
         uint64_t now=io.now_us();
         if (!ready && (!attempted || ((now-retry_us) >= APP_RETRY_US))) {
             attempted=true;
@@ -188,6 +229,7 @@ static void run_stream(void)
                 retry_us=io.now_us();
             }
         } else { io.yield_tick(); }
+        drain_mic();
         now=io.now_us();
         if ((now-status_us) >= APP_STATUS_US) {
             status_us=now; status_now();

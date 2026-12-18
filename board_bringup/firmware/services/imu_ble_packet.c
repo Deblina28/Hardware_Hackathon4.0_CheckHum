@@ -15,8 +15,8 @@ size_t imu_ble_encode(uint8_t *dst, size_t capacity, const mpu_block_t *block,
     put16(dst+6,(uint16_t)(block->t0_us >> 16));
     put16(dst+8,IMU_PKT_SAMPLES);
     for (size_t i=0; i < IMU_PKT_SAMPLES; ++i) {
-        for (size_t axis=0; axis < 3U; ++axis) {
-            put16(dst+10U+i*6U+axis*2U,(uint16_t)block->axes[i][axis]);
+        for (size_t axis=0; axis < 6U; ++axis) {
+            put16(dst+10U+i*12U+axis*2U,(uint16_t)block->axes[i][axis]);
         }
     }
     return APP_BLE_PACKET_BYTES;

@@ -7,8 +7,8 @@
 /** @brief Initialize BLE once; false leaves USB operation available. */
 bool imu_ble_start(void);
 /** @brief Submit a copied packet without waiting; false means skipped/dropped.
- * @param[in] packet Readable 118-byte encoded packet, not retained.
- * @param[in] length Must equal APP_BLE_PACKET_BYTES.
+ * @param[in] packet Readable encoded IMU or microphone packet, not retained.
+ * @param[in] length Must equal APP_BLE_PACKET_BYTES for IMU or APP_MIC_BLE_BYTES for mic.
  * @return true if admitted to bounded queue, not proof of delivery.
  */
 bool imu_ble_submit(const uint8_t *packet, size_t length);

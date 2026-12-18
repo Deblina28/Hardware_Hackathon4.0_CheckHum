@@ -9,6 +9,7 @@ set(APP_SOURCES
     "${FW_ROOT}/drivers/mpu6050/mpu6050.c"
     "${FW_ROOT}/platforms/esp32/imu_ble.c"
     "${FW_ROOT}/platforms/esp32/imu_platform.c"
+    "${FW_ROOT}/platforms/esp32/mic_capture.c"
     "${FW_ROOT}/platforms/esp32/osal_freertos.c"
     "${FW_ROOT}/services/imu_ble_packet.c"
     "${FW_ROOT}/services/imu_stream.c"

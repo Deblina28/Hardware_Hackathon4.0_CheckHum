@@ -8,6 +8,9 @@
 #define BOARD_I2C_SCL_GPIO APP_I2C_SCL_GPIO
 #define BOARD_I2C_FREQ_HZ APP_I2C_FREQ_HZ
 #define BOARD_MPU_ADDRESS MPU_ADDR
+#define BOARD_I2S_SCK_GPIO APP_I2S_SCK_GPIO
+#define BOARD_I2S_WS_GPIO APP_I2S_WS_GPIO
+#define BOARD_I2S_SD_GPIO APP_I2S_SD_GPIO
 /* INT15 is wired but unused. GPIO0 and GPIO21 are never configured. */
 /** @brief Return the immutable board identity; performs no I/O. */
 const char *board_name(void);
