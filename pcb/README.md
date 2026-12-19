@@ -4,6 +4,10 @@ Team 53 THUPID, PCB Cupid Hardware Hackathon 4.0.
 
 The CheckHum puck board: a 45.5 x 62.5 mm, 2-layer PCB (KiCad 10) carrying a Glyph ESP32-S3, an MPU-6050 (GY-521) and the connections for the mic, temperature probe, current sensor and rig power.
 
+| 3D view, top | Layout, both copper layers |
+|---|---|
+| ![PCB 3D view, top](images/CheckHum_PCB_Top.jpeg) | ![PCB layout](images/CheckHum_PCB_Bottom.jpeg) |
+
 ## Contents
 
 | Path | What |

@@ -4,6 +4,10 @@ Team 53 THUPID, PCB Cupid Hardware Hackathon 4.0.
 
 3D-printed parts for the CheckHum puck and for the gearbox rig used to record healthy, worn and chipped gears.
 
+| Gearbox rig | Gearbox rig, other side | Gear sets and load caps |
+|---|---|---|
+| ![Gearbox rig](images/CheckHum_3D_Model1.jpeg) | ![Gearbox rig, other side](images/CheckHum_3D_Model2.jpeg) | ![Gear pairs in every condition and the three load caps](images/CheckHum_3D_Model_Gears.jpeg) |
+
 ## Contents
 
 | Path | What |
