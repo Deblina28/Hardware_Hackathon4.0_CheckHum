@@ -70,4 +70,10 @@
 #define N_BLADES 3
 #define VIB_N 2048
 #define MIC_N 8192
+#define LEARN_WINDOWS 60
+#define EXACT_WINDOWS 60
+#define DET_TAU 30.0
+#define DET_SLOPE_EVERY 6
+#define DET_TTL_H 2.0
+#define WIN_S 10.0
 #endif
