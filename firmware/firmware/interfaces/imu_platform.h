@@ -25,11 +25,4 @@ bool imu_platform_command(char *command);
  * @pre Only the stream task calls this; no concurrent bus operations.
  */
 bool imu_platform_recover(void);
-/** @brief Release current I2C handles; caller must hold MPU diagnostic ownership. */
-bool imu_platform_release_bus(void);
-/** @brief Probe address on active bus with20ms timeout.
- * @param[in] address Seven-bit address1..126.
- * @return true on ACK, false on absent/bus error.
- */
-bool imu_platform_scan_address(unsigned address);
 #endif

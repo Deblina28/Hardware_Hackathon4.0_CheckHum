@@ -27,11 +27,9 @@ typedef struct {
     mpu_stats_t stats;
     uint64_t next_us, rate_start_us;
     uint32_t rate_samples;
-    unsigned count_failures;
-    uint64_t empty_since;
     bool running, first, gap;
 } mpu_t;
-typedef enum { MPU_OK, MPU_TIMEOUT, MPU_IO_ERROR, MPU_INVALID, MPU_EMPTY } mpu_result_t;
+typedef enum { MPU_OK, MPU_TIMEOUT, MPU_IO_ERROR, MPU_INVALID } mpu_result_t;
 /** @brief Configure sensor with reset delays. Blocks about 300 ms.
  * @param[out] sensor Exclusive caller-owned state, non-null.
  * @param[in] io Callbacks copied; all must remain valid for sensor lifetime.

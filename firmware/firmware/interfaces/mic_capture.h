@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "app_config.h"
-typedef struct { uint32_t t0_us; uint16_t seq; uint8_t flags; int32_t samples[MIC_PKT_SAMPLES]; } mic_packet_t;
+typedef struct { uint32_t t0_us; uint16_t seq; uint8_t flags; int16_t samples[MIC_PKT_SAMPLES]; } mic_packet_t;
 /** @brief Initialize I2S and launch core0 capture once; false on resource/driver failure. */
 bool mic_capture_start(void);
 /** @brief Poll a complete packet without waiting.

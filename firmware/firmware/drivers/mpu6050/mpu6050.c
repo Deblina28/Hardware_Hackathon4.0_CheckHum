@@ -4,8 +4,8 @@
 enum { REG_CONFIG=0x1a, REG_DIV=0x19, REG_GYRO=0x1b, REG_ACCEL=0x1c,
        REG_FIFO_EN=0x23, REG_INT_EN=0x38, REG_SIGNAL_RESET=0x68,
        REG_USER=0x6a, REG_POWER=0x6b, REG_COUNT=0x72, REG_FIFO=0x74,
-       REG_WHO=0x75, FIFO_OVERFLOW=1008, BURST_BYTES=30,
-       SAMPLE_US=1000, SYNC_SAMPLES=50 };
+       REG_WHO=0x75, FIFO_OVERFLOW=1008, BURST_BYTES=24,
+       SAMPLE_US=1000, SYNC_SAMPLES=12 };
 
 bool mpu_begin(mpu_t *sensor, const mpu_io_t *io)
 {
@@ -38,9 +38,8 @@ bool mpu_start(mpu_t *sensor)
     sensor->running = false;
     if (!sensor->io.write(REG_FIFO_EN,0) || !sensor->io.write(REG_USER,0x04)) { return false; }
     sensor->io.delay_ms(2U);
-    if (!sensor->io.write(REG_FIFO_EN,0x08) || !sensor->io.write(REG_USER,0x40)) { return false; }
+    if (!sensor->io.write(REG_FIFO_EN,0x78) || !sensor->io.write(REG_USER,0x40)) { return false; }
     sensor->next_us = sensor->io.now_us();
-    sensor->empty_since=sensor->next_us;
     sensor->rate_start_us = sensor->next_us;
     sensor->rate_samples = 0;
     sensor->stats.rate_x10 = 0;
@@ -66,29 +65,30 @@ mpu_result_t mpu_read_block(mpu_t *sensor, mpu_block_t *block, uint32_t timeout_
     uint64_t now_us = began_us;
     for (;;) {
         uint8_t bytes[2];
-        if (!sensor->io.read(REG_COUNT,bytes,sizeof(bytes))) { if(sensor->count_failures<20U){++sensor->count_failures;}return MPU_IO_ERROR; }
-        sensor->count_failures=0;
+        if (!sensor->io.read(REG_COUNT,bytes,sizeof(bytes))) { return MPU_IO_ERROR; }
         count = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
         now_us = sensor->io.now_us();
-        if(count!=0U){sensor->empty_since=now_us;}
-        else if(now_us-sensor->empty_since>500000ULL){return MPU_EMPTY;}
-        if (count >= FIFO_OVERFLOW) {
+        uint8_t interrupt_status=0;
+        if(!sensor->io.read(0x3a,&interrupt_status,1)){return MPU_IO_ERROR;}
+        if (count >= FIFO_OVERFLOW || (interrupt_status&0x10U)!=0U) {
             ++sensor->stats.overflows;
             sensor->gap = true;
             if (!sensor->io.write(REG_USER,0x44)) { return MPU_IO_ERROR; }
             sensor->next_us = sensor->io.now_us();
+            return MPU_TIMEOUT;
         } else if (count >= IMU_PKT_SAMPLES * IMU_SAMPLE_BYTES) {
             break;
         }
         if ((now_us - began_us) >= (uint64_t)timeout_ms * 1000U) { return MPU_TIMEOUT; }
         sensor->io.yield_tick();
     }
-    const uint64_t fill_us = (uint64_t)(count / IMU_SAMPLE_BYTES) * SAMPLE_US;
-    const uint64_t elapsed_us = now_us >= sensor->next_us ? now_us - sensor->next_us : 0U;
-    const uint64_t difference = elapsed_us > fill_us ? elapsed_us-fill_us : fill_us-elapsed_us;
+    const int64_t fill_us=(int64_t)(count/IMU_SAMPLE_BYTES)*SAMPLE_US;
+    const int64_t elapsed_us=(int64_t)now_us-(int64_t)sensor->next_us;
+    const int64_t delta=elapsed_us-fill_us;
+    const int64_t difference=delta<0?-delta:delta;
     if (!sensor->first && (difference > SYNC_SAMPLES * SAMPLE_US)) {
         ++sensor->stats.sync_errors;
-        sensor->next_us = now_us >= fill_us ? now_us-fill_us : 0U;
+        sensor->next_us = (int64_t)now_us >= fill_us ? (uint64_t)((int64_t)now_us-fill_us) : 0U;
         sensor->gap = true;
     }
     uint8_t raw[IMU_PKT_SAMPLES * IMU_SAMPLE_BYTES];
@@ -104,11 +104,13 @@ mpu_result_t mpu_read_block(mpu_t *sensor, mpu_block_t *block, uint32_t timeout_
         }
         offset += length;
     }
-    memset(block,0,sizeof(*block));
+    uint8_t final_status=0;
+    if(!sensor->io.read(0x3a,&final_status,1)){sensor->gap=true;return MPU_IO_ERROR;}
+    if((final_status&0x10U)!=0U){++sensor->stats.overflows;sensor->gap=true;if(!sensor->io.write(REG_USER,0x44)){return MPU_IO_ERROR;}sensor->next_us=sensor->io.now_us();return MPU_TIMEOUT;}
     block->t0_us = (uint32_t)sensor->next_us;
     block->flags = (uint8_t)((sensor->first ? FLAG_FIRST : 0) | (sensor->gap ? FLAG_GAP : 0));
     for (size_t i=0; i < IMU_PKT_SAMPLES; ++i) {
-        for (size_t axis=0; axis < 3U; ++axis) {
+        for (size_t axis=0; axis < 6U; ++axis) {
             size_t offset = i * IMU_SAMPLE_BYTES + axis * 2U;
             uint16_t value = (uint16_t)(((uint16_t)raw[offset] << 8) | raw[offset+1U]);
             int32_t signed_value = value <= INT16_MAX ? (int32_t)value : (int32_t)value-65536;
