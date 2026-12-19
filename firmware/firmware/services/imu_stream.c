@@ -30,21 +30,6 @@ static void print_header(void)
     char line[256];int n=snprintf(line,sizeof(line),"# machine_ecg firmware. MPU-6050 %d Hz, accel +-%d g (%d LSB/g), gyro %.1f LSB/dps, SDA=%d SCL=%d\n",IMU_RATE_HZ,4,8192,65.5,APP_I2C_SDA_GPIO,APP_I2C_SCL_GPIO);
     if(n>0&&(size_t)n<sizeof(line)){(void)imu_platform_send(line,(size_t)n);}(void)imu_platform_send(columns,sizeof(columns)-1U);
 }
-/* Explicit byte encoding avoids host alignment and endianness dependencies. */
-static void put16(uint8_t *dst, uint16_t value)
-{
-    dst[0]=(uint8_t)value; dst[1]=(uint8_t)(value >> 8);
-}
-static void put32(uint8_t *dst, uint32_t value)
-{
-    put16(dst,(uint16_t)value); put16(dst+2,(uint16_t)(value >> 16));
-}
-static void frame_header(uint8_t *frame, uint8_t type, uint8_t flags,
-                         uint16_t seq, uint32_t time_us, uint16_t count)
-{
-    frame[0]=0xa5; frame[1]=0x5a; frame[2]=type; frame[3]=flags;
-    put16(frame+4,seq); put32(frame+6,time_us); put16(frame+10,count);
-}
 /* Any rejected complete output record makes the next IMU packet discontinuous. */
 static bool send_record(const void *bytes, size_t length)
 {
@@ -59,11 +44,8 @@ static void status_now(void)
     uint16_t rate = sensor.running ? stats->rate_x10 : 0U;
     if (binary_mode) {
         uint8_t frame[HEADER_BYTES+STATUS_BYTES]={0};
-        frame_header(frame,PKT_STATUS,ready ? 0U : FLAG_FAULT,status_seq++,
-                     (uint32_t)io.now_us(),1U);
-        put32(frame+12,stats->samples); put32(frame+16,stats->overflows);
-        put32(frame+20,uart_drops); put32(frame+24,stats->sync_errors);
-        put16(frame+28,rate); frame[30]=stats->who_am_i;
+        mpu_stats_t snapshot=*stats;snapshot.rate_x10=rate;
+        (void)raw_frame_status(frame,&snapshot,uart_drops,status_seq++,(uint32_t)io.now_us(),ready?0U:FLAG_FAULT);
         (void)send_record(frame,sizeof(frame));
     } else {
         char text[448];
@@ -92,11 +74,10 @@ static unsigned drain_mic(void)
         }
         if (!wanted) { mic_usb_gap=true; continue; }
         uint8_t frame[12U+MIC_PKT_SAMPLES*2U];
-        frame_header(frame,PKT_MIC,packet.flags,packet.seq,packet.t0_us,MIC_PKT_SAMPLES);
-        for (size_t i=0; i < MIC_PKT_SAMPLES; ++i) { put16(frame+12U+i*2U,(uint16_t)packet.samples[i]); }
+        (void)raw_frame_mic(frame,packet.samples,packet.seq,packet.t0_us,packet.flags);
         (void)imu_ble_submit(frame+2U,sizeof(frame)-2U);
         if (binary_mode) {
-            frame[3]=(uint8_t)(packet.flags | (mic_usb_gap ? FLAG_GAP : 0));
+            (void)raw_frame_mic(frame,packet.samples,packet.seq,packet.t0_us,(uint8_t)(packet.flags | (mic_usb_gap ? FLAG_GAP : 0)));
             if (io.now_us()>=usb_ready_us&&imu_platform_send(frame,sizeof(frame))) { mic_usb_gap=false; }
             else { ++uart_drops; mic_usb_gap=true; }
         } else { mic_usb_gap=true; }
@@ -118,12 +99,11 @@ static void output_temperature(void)
     }
     uint8_t flags=(uint8_t)(reading.flags | (die == TEMP_INVALID ? FLAG_FAULT : 0));
     uint8_t frame[16];
-    frame_header(frame,PKT_TEMP,flags,sequence,reading.t_us,2U);
-    put16(frame+12,(uint16_t)reading.raw); put16(frame+14,(uint16_t)die);
+    (void)raw_frame_temp(frame,reading.raw,die,sequence,reading.t_us,flags);
     (void)imu_ble_submit(frame+2,14U);
     bool sent=false;
     if (binary_mode) {
-        frame[3]=(uint8_t)(flags | (temp_usb_gap ? FLAG_GAP : 0));
+        (void)raw_frame_temp(frame,reading.raw,die,sequence,reading.t_us,(uint8_t)(flags | (temp_usb_gap ? FLAG_GAP : 0)));
         sent=io.now_us()>=usb_ready_us&&imu_platform_send(frame,sizeof(frame));
     } else {
         char text[160];

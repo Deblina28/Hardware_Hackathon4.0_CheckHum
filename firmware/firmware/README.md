@@ -1,19 +1,71 @@
-# checkhum raw sensor recorder
+# CheckHum raw sensor firmware
 
-Project root `firmware/`; build artifacts `build/checkhum.bin` and `build/checkhum.elf`. ESP32-S3 N4,4MB flash,no PSRAM. This forward change restores the raw-stream architecture from27ab101, then applies Step13 changes. Generated docs were preserved, so they can describe retired code. No on-board classification,health detector,diagnostics,current sensing or root web dashboard remains. Healthy/chipped classification belongs on the laptop.
+Streams raw MPU-6050 IMU data (1 kHz, six axes), microphone audio (16 kHz), and DS18B20 plus MPU die temperature (1 Hz) over USB Serial/JTAG and Bluetooth LE. There is no on-board classification or current sensing.
 
-## Acquisition
-MPU6050 SDA14/SCL13,400kHz,address0x68,unused INT15. Six-axis FIFO12B/sample,±4g8192LSB/g,±500dps65.5LSB/dps,DLPF1 bandwidth184Hz,divider0 for1kHz. Bus recovery and retry policy retained. FIFO count>=1008 or overflow interrupt resets timing and flags GAP. Before/after drain overflow checks suppress corrupted blocks; FIFO transactions are whole records,24B maximum under original30B cap. Partial transfers reset FIFO. Signed timeline mismatch tolerance12samples avoids early-read unsigned wrap.
+Recording and the chipped/healthy model run on the laptop. See [`tools/dashboard_record.html`](../../tools/dashboard_record.html) and [`tools/gear_model.py`](../../tools/gear_model.py) at the repository root.
 
-ICS43434 SCK16/WS18/SD17,32kHz32-bit mono LEFT,SD pull-down. Signed24-bit pairs averaged with64-bit math then upper16 retained; packets112samples at16kHz. Odd raw sample carries across reads. DS18B20 GPIO9 external4.7k pull-up;temperature1Hz with CRC and85C rejection. No GPIO10 access/current sensor or zero calibration.
+## Pin map
 
-## USB
-APP_USB_STREAM defaults1: binary from boot,no application header,USB holdoff4s while capture/BLE continue. S/X/T/B/P remain case-insensitive. T selects text,B binary,S start,X stop,P status; ? explicitly requests header. APP_USB_STREAM0 restores default text header. SDK/ROM boot output can still precede application data; receiver must synchronize A5 5A. USB writes zero-wait whole records,full buffer drops record and flags next IMU/mic/temp as appropriate. Startup intentional skips may increment existing drop counters. Main pass polls IMU timeout0,up to4mic packets,then temperature,yield1tick if no IMU/mic.
+| Signal | ESP32-S3 GPIO |
+|---|---:|
+| MPU-6050 SDA / SCL | 14 / 13 |
+| MPU interrupt (wired, unused) | 15 |
+| Microphone SCK / WS / SD | 16 / 18 / 17 |
+| DS18B20 data | 9 |
+| Native USB D− / D+ | 19 / 20 |
 
-LE frame: A5 5A,type u8,flags u8,seq u16,t0_us u32,n u16,payload. IMU1:n18,18x6i16,228B. MIC2:n112,112i16,236B. TEMP4:n2,probe i16(sixteenths C,0x8000invalid),die rawi16,16B. STATUS6:n1,32B frame,payload samples/overflows/uart_drops/sync_errors u32,ratex10u16,who u8,pad0u8. Independent sequences except shared USB/BLE IMU block seq. Time low32bits microseconds,wraps naturally. FIRST after start,GAP discontinuity,FAULT unavailable.
+I2C runs at 400 kHz. The IMU uses ±4 g (8192 LSB/g), ±500 dps (65.5 LSB/dps), DLPF 1 and divider 0. The microphone uses 32 kHz I2S, mono LEFT (L/R grounded), then pair averaging to 16 kHz. SD has a pull-down. The DS18B20 requires an external 4.7 kΩ pull-up to 3.3 V.
 
-## BLE and dashboard
-MECG-IMU service6e400001-b5a3-f393-e0a9-e50e24dcca9e. Notify IMU0002:226B all6axes,MTU>=229;mic0003:234B,MTU>=237;temp0004:14B. Same10B type/flags/seq/time/n header without USB magic. No current characteristic. PreferredMTU247; best-effort251B/2120us length,7.5–15ms interval,latency0,4s supervision,2M PHY. Central can refuse. Bounded transmit worker retries ENOMEM/EAGAIN up to12total attempts,one tick between retries,fresh mbuf each attempt; counters imu_ble_retries/imu_ble_drops available for debugger/API inspection. Other errors stop retries. Open unencrypted telemetry. Dashboard restored at firmware/tools/dashboard.html,Chrome/Edge HTTPS/localhost;IMU6plots,mic waveform/FFT,temp, no current.
+## Build and flash
+
+Use ESP-IDF **5.5**, target **esp32s3**, 4 MB flash, no PSRAM. From the repository root:
+
+```sh
+cd firmware
+idf.py set-target esp32s3  # first setup only
+idf.py build
+idf.py -p <port> flash
+```
+
+Outputs are `build/checkhum.bin` and `build/checkhum.elf`.
+
+## USB modes and commands
+
+Set `APP_USB_STREAM` in `firmware/configs/app_config.h` (relative to the ESP-IDF project):
+
+- **1 (default):** binary recording from boot, no application header. USB output starts after a four-second holdoff. Binary STATUS is sent once a second.
+- **0:** starts with a text header and CSV IMU samples. Commands can select binary mode.
+
+Single-character commands are case-insensitive: **S** start, **X** stop, **T** text, **B** binary, **P** status. Text mode also reports temperature and statistics. ROM/SDK startup text may precede frames, so receivers search for the frame magic.
+
+## Binary frames
+
+All multibyte fields are little-endian:
+
+`A5 5A | type u8 | flags u8 | seq u16 | t0_us u32 | n u16 | payload`
+
+| Type | n | Payload | Total bytes |
+|---|---:|---|---:|
+| IMU (1) | 18 | 18 × `ax ay az gx gy gz`, each int16 | 228 |
+| MIC (2) | 112 | 112 × int16 at 16 kHz | 236 |
+| TEMP (4) | 2 | Probe int16 in 1/16 °C, then MPU die raw int16 | 16 |
+| STATUS (6) | 1 | Four u32 counters: samples, overflows, USB drops, sync errors; rate × 10 u16; WHO_AM_I u8; reserved zero u8 | 32 |
+
+Temperature `0x8000` means invalid. Die temperature is `raw / 340 + 36.53` °C. Sequence numbers and microsecond timestamps wrap naturally. Flags: GAP `0x01`, FIRST `0x02`, FAULT `0x04`. FIFO reads preserve whole six-axis samples; overflow resets the FIFO and marks GAP. USB congestion drops complete frames rather than blocking acquisition.
+
+## Bluetooth LE
+
+Name: **MECG-IMU**. UUID suffix: `-b5a3-f393-e0a9-e50e24dcca9e`.
+
+| UUID prefix | Purpose |
+|---|---|
+| `6e400001` | Primary service |
+| `6e400002` | IMU notifications, 226 bytes |
+| `6e400003` | Microphone notifications, 234 bytes |
+| `6e400004` | Temperature notifications, 14 bytes |
+
+BLE uses the same fields and payload as USB without the two magic bytes. Preferred MTU is 247; IMU/mic require MTU ≥ 229/237. Buffer-full notifications get up to 12 total attempts in a separate worker; retries and final drops are counted. Connection tuning is best-effort. Telemetry is unencrypted.
 
 ## Validation
-Persistent test: firmware/tests/unit/test_raw.c, linked with raw_frame.c,mic_decimate.c,mpu6050.c, includes configs/services/drivers/mpu6050,libm. Host strict warnings +ASan/UBSan passed228B framing,endian/signed values,bounds,FIFO217/216 whole-record drains,count/IRQ overflow reset,GAP,early signed sync and odd decimation carry/extrema. Dashboard inline JavaScript parses. Clean ESP32-S3 build produced checkhum artifacts. Hardware timing,actual rate,USB/BLE throughput,retry behavior and loss remain pending. No flash,commit or push.
+
+`tests/unit/test_raw.c` tests the production encoders, mixed-stream parsing, FIFO alignment and microphone decimation on a PC. Build with C11, the configs/services/drivers include paths, `raw_frame.c`, `mpu6050.c`, `mic_decimate.c`, and libm. Run with AddressSanitizer/UBSan. The mixed stream is also checked against the laptop recorder's actual `feed()` parser. Target validation builds both USB modes; hardware throughput and radio behavior require a connected board.
