@@ -1,0 +1,9 @@
+# Machine-health Web Bluetooth dashboard
+
+Open ble_dashboard.html in Chrome/Edge on HTTPS or localhost. No external libraries. Web Bluetooth support varies by OS; iOS browsers generally do not provide it. Connect to MachineHealth-xxxx. STATUS long read initializes the display; STATUS updates every window, LIVE every500ms. Controls ask confirmation before writing1(relearn) or4(zero). Browser confirmation is NOT authentication: GATT is unpaired/unencrypted and nearby centrals can control the device.
+
+Service6d480001-8c1f-4b5e-9a3d-2f7c11e0a5b1; STATUS0002, LIVE0003, CTRL0004 with same suffix. STATUS138bytes offsets: version0,state1,base2,health3,top4,flags5,reserved6,ttl-feature7,learn8,total10,window12,TTL16,OUT20,features24+4i,z100+2i. LIVE24bytes:version0,state1,reserved2,flags3,vib4,current8,OUT12,probe16,rotation20. LE multi-byte fields, binary32 floats;z signed hundredths. Absent indices255. MTU>=141 for STATUS notify,>=27 for LIVE; preferred247. Insufficient MTU suppresses notifications, complete read remains available.
+
+Device suffix derives default efuse MAC bytes0/1 little-endian. Full name in scan response, UUID in advertisement. status serial ble1 means advertising; while connected advertising stops and ble is0. CTRL accepts1/2bytes, omitted argument0; unknown command ignored. Queue8commands, app executes them. Notifications coalesce to newest values; successful writes are not evidence calibration or relearn completed.
+
+Validation: actual C encoder sanitizer tests check every offset,19features/z,NaN,sentinels,round/clamp. Dashboard actual inline script parsed and decoded the C-generated binary fixtures with matching offsets/length guards. Real browser rendering/controls/connection lifecycle, long reads, MTU negotiation and BLE delivery have not been observed on hardware.

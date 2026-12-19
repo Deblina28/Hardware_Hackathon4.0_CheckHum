@@ -3,6 +3,8 @@
 #include "imu_platform.h"
 #include "health_port.h"
 #include "health_window.h"
+#include "health_packets.h"
+#include "health_ble.h"
 #include "mic_capture.h"
 #include "temp_capture.h"
 #include "current_capture.h"
@@ -17,7 +19,7 @@ static int32_t audio[MIC_N];
 static float currents[600];
 static size_t audio_count,current_count;
 static bool csv,mic_ok,probe_ok,current_ok;
-static bool mic_alive=true;
+static bool mic_alive=true,current_seen;
 static float probe=NAN;
 static uint8_t flags;
 static float live_vib,live_cur,live_temp;
@@ -46,7 +48,7 @@ static void command(char *line)
     }else if(strcmp(line,"zero")==0){current_capture_zero();}
     else if(strcmp(line,"csv")==0){csv=!csv;print_line(csv?"# output: CSV (send csv again for readable lines)\n":"# output: readable lines\n");if(csv){csv_header();}}
     else if(strcmp(line,"status")==0){
-        (void)snprintf(text,sizeof(text),"# mpu %d mic %d probe %d acs712 %d ble 0 | %s learn %u/%u | %.3f A (OUT %.0f mV, zero %.0f mV)%s | %.2f C%s\n",health_port_mpu(),mic_ok&&mic_alive,probe_ok,current_ok,detector_state_name(health.output.state),detector_learn_count(&health.detector),config.learn_windows,(double)cur.ma/1000,(double)cur.out_mv,(double)cur.zero_mv,cur.off?" RIG OFF":"",(double)probe,health.jam?" JAM":"");print_line(text);
+        (void)snprintf(text,sizeof(text),"# mpu %d mic %d probe %d acs712 %d ble %d | %s learn %u/%u | %.3f A (OUT %.0f mV, zero %.0f mV)%s | %.2f C%s\n",health_port_mpu(),mic_ok&&mic_alive,probe_ok,current_ok,health_ble_advertising(),detector_state_name(health.output.state),detector_learn_count(&health.detector),config.learn_windows,(double)cur.ma/1000,(double)cur.out_mv,(double)cur.zero_mv,cur.off?" RIG OFF":"",(double)probe,health.jam?" JAM":"");print_line(text);
     }else{print_line("# commands: learn | zero (rig on, motor unplugged from J4) | status | csv\n");}
 }
 static void commands(void)
@@ -77,6 +79,8 @@ static void end_window(void)
         int length=snprintf(text,sizeof(text),"# window %3lu | vib %.4f g @ %.1f Hz | sound %s | current %s | motor %.2f C | %-14s health %3d%%",(unsigned long)health.windows,(double)x[0],(double)x[4],sound,current,(double)x[17],state,(int)out->health);
         if(length>0&&(size_t)length<sizeof(text)){size_t used=(size_t)length;if((out->state==DETECTOR_DRIFT||out->state==DETECTOR_ALERT)&&out->top>=0){(void)snprintf(text+used,sizeof(text)-used," | top: %s (z %.1f) -> %s\n",features_names[out->top],(double)out->z[out->top],detector_hint((unsigned)out->top));}else{(void)snprintf(text+used,sizeof(text)-used,"\n");}print_line(text);}
     }
+    flags=(uint8_t)((out->mode?1:0)|(health.jam?2:0)|(cur.off?4:0)|(current_ok&&!cur.off?8:0)|(current_ok?16:0)|(health_port_mpu()?32:0)|(mic_ok&&mic_alive?64:0)|(probe_ok?128:0));
+    uint8_t packet[HEALTH_STATUS_BYTES];health_pack_status(packet,out,x,flags,(uint16_t)health.detector.n_learn,(uint16_t)config.learn_windows,health.windows,(float)cur.out_mv);health_ble_publish(true,packet);
     audio_count=0;current_count=0;
 }
 static void run_health(void)
@@ -93,13 +97,20 @@ static void run_health(void)
     }
     char text[512];current_snapshot_t cur=current_capture_snapshot();
     (void)snprintf(text,sizeof(text),"# machine_health | MPU-6050 %s | mic %s | DS18B20 %s | ACS712 %s (zero %.0f mV) | baseline %s\n",mpu_started&&health_port_mpu()?"ok":"MISSING",mic_ok?"ok":"MISSING",(probe_answered||temp_capture_present())?"ok":"MISSING",current_ok?"on":"off",(double)cur.zero_mv,restored?"restored from flash (send 'learn' to relearn)":"none, LEARNING");print_line(text);print_line("# type 'csv' for CSV output. One line every 10 s:\n");
+    uint8_t initial_status[HEALTH_STATUS_BYTES];health_pack_status(initial_status,&health.output,health.features,flags,(uint16_t)health.detector.n_learn,(uint16_t)config.learn_windows,0,(float)cur.out_mv);health_ble_publish(true,initial_status);
+    float initial_values[5]={0,NAN,(float)cur.out_mv,NAN,0};uint8_t initial_live[HEALTH_LIVE_BYTES];health_pack_live(initial_live,(uint8_t)health.output.state,flags,initial_values);health_ble_publish(false,initial_live);
+    bool ble_started=health_ble_start(),ble_announced=false;
+    if(!ble_started){print_line("# BLE init failed\n");}
     uint64_t start=clock_io.now_us(),live_time=start;bool collecting=false;
-    for(;;){commands();uint64_t now=clock_io.now_us();
+    for(;;){
+        if(ble_started&&!ble_announced&&health_ble_advertising()){(void)snprintf(text,sizeof(text),"# BLE advertising as %s\n",health_ble_name());print_line(text);ble_announced=true;}
+        uint8_t ctrl=health_ble_command();if(ctrl==1U){char learn[]="learn";command(learn);}else if(ctrl==4U){char zero[]="zero";command(zero);}
+        commands();uint64_t now=clock_io.now_us();
         mic_packet_t mic;bool halfway=now-start>=(uint64_t)(WIN_S*500000.0);
         if(halfway&&!collecting){while(mic_capture_pop(&mic)){}audio_epoch=(uint32_t)now;collecting=true;}
         while(mic_capture_pop(&mic)){if(collecting&&(uint32_t)(mic.t0_us-audio_epoch)<0x80000000U){for(size_t i=0;i<MIC_PKT_SAMPLES&&audio_count<MIC_N;++i){audio[audio_count++]=mic.samples[i];}}}
         temp_reading_t reading;if(temp_capture_pop(&reading)){probe_ok=reading.raw!=TEMP_INVALID;if(probe_ok){probe=(float)reading.raw/16;}}
-        current_block_t block;while(current_capture_pop(&block)){if((uint32_t)(block.t_us-(uint32_t)start)>=0x80000000U){continue;}for(size_t i=0;i<APP_CUR_SAMPLES&&current_count<600U;++i){currents[current_count++]=block.amps[i];}}
+        current_block_t block;while(current_capture_pop(&block)){current_seen=true;if((uint32_t)(block.t_us-(uint32_t)start)>=0x80000000U){continue;}for(size_t i=0;i<APP_CUR_SAMPLES&&current_count<600U;++i){currents[current_count++]=block.amps[i];}}
         current_zero_result_t result;if(current_capture_zero_result(&result)){if(result.saved){(void)snprintf(text,sizeof(text),"# current zero set to %.1f mV and saved\n",(double)result.mv);}else{(void)snprintf(text,sizeof(text),"# zero refused: OUT = %.0f mV (expect ~2500 with the rig on and the motor unplugged)\n",(double)result.mv);}print_line(text);}
         if(now-live_time>=LIVE_PERIOD_MS*1000ULL){live_time=now;
             size_t live_n=health_port_vibration(vibration,500U);double sum[3]={0},squares[3]={0},variance=0;
@@ -109,6 +120,8 @@ static void run_health(void)
             cur=current_capture_snapshot();live_cur=(float)cur.ma/1000;
             (void)live_vib;(void)live_temp;(void)live_cur;bool previous=health.jam;(void)health_window_live(&health,current_ok,cur.off,(float)cur.ma/1000);if(previous!=health.jam){double running=detector_has_baseline(&health.detector)?health.detector.median[14]:0,limit=running>.03?JAM_K*running:JAM_ABS_A;if(health.jam){(void)snprintf(text,sizeof(text),"# JAM: %.2f A for 2000 ms (limit %.2f A)\n",(double)cur.ma/1000,limit);print_line(text);}else{print_line("# JAM cleared\n");}}
             flags=(uint8_t)((health.output.mode?1:0)|(health.jam?2:0)|(cur.off?4:0)|(current_ok&&!cur.off?8:0)|(current_ok?16:0)|(health_port_mpu()?32:0)|(mic_ok&&mic_alive?64:0)|(probe_ok?128:0));health_port_led(health.output.state,health.jam);
+            float values[5]={live_vib,current_ok&&current_seen?live_cur:NAN,(float)cur.out_mv,live_temp,health.features[4]};
+            uint8_t live_packet[HEALTH_LIVE_BYTES];health_pack_live(live_packet,(uint8_t)health.output.state,flags,values);health_ble_publish(false,live_packet);
         }
         if(now-start>=(uint64_t)(WIN_S*1000000.0)){end_window();start+=(uint64_t)(WIN_S*1000000.0);if(clock_io.now_us()-start>=(uint64_t)(WIN_S*1000000.0)){print_line("# ERROR: missed window deadline\n");start=clock_io.now_us();}collecting=false;}
         clock_io.yield_tick();
