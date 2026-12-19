@@ -14,9 +14,9 @@ Reproduce host tests from repo root:
 
 ```sh
 cc -std=c11 -Wall -Wextra -Wconversion -Werror -fsanitize=address,undefined \
- -Iboard_bringup/firmware/modules/features -Iboard_bringup/firmware/modules/detector \
- board_bringup/firmware/tests/unit/test_detector.c \
- board_bringup/firmware/modules/detector/detector.c -lm -o /tmp/checkhum_detector_test
+ -Ifirmware/firmware/modules/features -Ifirmware/firmware/modules/detector \
+ firmware/firmware/tests/unit/test_detector.c \
+ firmware/firmware/modules/detector/detector.c -lm -o /tmp/checkhum_detector_test
 /tmp/checkhum_detector_test
 ```
 
