@@ -65,4 +65,9 @@
 #define APP_CUR_ZERO_READS 400U
 #define APP_CUR_ZERO_MIN_MV 2200.0
 #define APP_CUR_ZERO_MAX_MV 2800.0
+#define ROT_LO_HZ 2.0
+#define ROT_HI_HZ 60.0
+#define N_BLADES 3
+#define VIB_N 2048
+#define MIC_N 8192
 #endif
