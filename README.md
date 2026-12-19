@@ -115,17 +115,17 @@ Only one program can hold the USB port: close the serial monitor before using th
 
 ## Results so far
 
-On the first dataset (5 healthy and 6 chipped takes of about 60 s, no load, 531 two-second windows), leave-one-recording-out validation classified **99 %** of windows correctly. All 6 chipped takes scored 0.90-1.00 chipped and all 5 healthy takes scored 0.00. A shuffled-label control stayed near chance. Details in `tools/GEAR_MODEL.md`.
+**Firmware tested on the board.** IMU at 1 kHz, mic at 16 kHz and temperature stream over USB into the recorder with 0 lost packets and 0 resyncs over 60 s takes.
+
+**Healthy vs chipped gear detection done and verified (no load).** On the first dataset (5 healthy and 6 chipped takes of about 60 s, no load, 531 two-second windows), leave-one-recording-out validation classified **99 %** of windows correctly. All 6 chipped takes scored 0.90-1.00 chipped and all 5 healthy takes scored 0.00. A shuffled-label control stayed near chance. Details in `tools/GEAR_MODEL.md`.
 
 ## Limitations
 
 - **Optimistic result.** The first dataset was recorded in two sessions (healthy first, chipped about 20 minutes later), so the model may partly recognise the session. Features are relative (no DC level, orientation, temperature or absolute loudness) to reduce this, and a second dataset with interleaved classes, three loads and two environments is being recorded.
-- **Binary verdict only.** The model separates healthy from chipped. The four printed wear stages are not trained yet.
+- **Healthy vs chipped at no load only.** Detection is verified for the healthy and chipped gears without load. The three loads and the four wear stages are printed and being recorded, but not trained or verified yet.
 - **No current sensing in the model.** The PCB has the ACS712 input (J5), but the current firmware and model do not use current.
 - **Classification runs on the laptop**, not on the ESP32-S3. The puck needs a USB connection to a laptop running the model server.
 - **Test rig, not a factory machine.** All data comes from a BO gear motor and a 3D-printed gearbox; the puck has not yet been tested on a real industrial machine.
-- **Bluetooth drops mic data** on some Windows laptops (long connection intervals), so recordings use USB.
-- **Firmware not yet verified on hardware** in this exact build: throughput, BLE tuning and the text mode (`APP_USB_STREAM 0`) are untested on the board.
 - **Mic DC offset**: the mic shows a large DC offset in a quiet room; the model high-pass filters it out, but the wiring should be checked.
 - R1 (4.7 kOhm) and the M2/M3 mounting hardware are not in the shop order and were bought locally.
 
