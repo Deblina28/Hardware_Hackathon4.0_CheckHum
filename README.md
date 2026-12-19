@@ -123,7 +123,7 @@ Only one program can hold the USB port: close the serial monitor before using th
 
 - **Optimistic result.** The first dataset was recorded in two sessions (healthy first, chipped about 20 minutes later), so the model may partly recognise the session. Features are relative (no DC level, orientation, temperature or absolute loudness) to reduce this, and a second dataset with interleaved classes, three loads and two environments is being recorded.
 - **Healthy vs chipped at no load only.** Detection is verified for the healthy and chipped gears without load. The three loads and the four wear stages are printed and being recorded, but not trained or verified yet.
-- **No current sensing in the model.** The PCB has the ACS712 input (J5), but the current firmware and model do not use current.
+- **No current sensing in the model.** The PCB has the ACS712 input (J5), but the current firmware and model do not use current. It was left out because there was not enough time in the hackathon to test it on the rig and to verify the current data and its parameters.
 - **Classification runs on the laptop**, not on the ESP32-S3. The puck needs a USB connection to a laptop running the model server.
 - **Test rig, not a factory machine.** All data comes from a BO gear motor and a 3D-printed gearbox; the puck has not yet been tested on a real industrial machine.
 - **Mic DC offset**: the mic shows a large DC offset in a quiet room; the model high-pass filters it out, but the wiring should be checked.
