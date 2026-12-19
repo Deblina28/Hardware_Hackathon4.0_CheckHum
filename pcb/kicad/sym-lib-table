@@ -1,0 +1,5 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "machine_ecg")(type "KiCad")(uri "${KIPRJMOD}/lib/machine_ecg.kicad_sym")(options "")(descr "machine_ecg project symbols"))
+  (lib (name "pcbcupid")(type "KiCad")(uri "${KIPRJMOD}/lib/pcbcupid/Gsense-1ch-mic.kicad_sym")(options "")(descr "PCB Cupid G-SENSE mic"))
+)
