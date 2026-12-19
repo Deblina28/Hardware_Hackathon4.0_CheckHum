@@ -55,6 +55,15 @@ bool imu_platform_launch(void (*run)(void))
     }
     return true;
 }
+bool imu_platform_release_bus(void)
+{
+    if(device!=NULL){if(i2c_master_bus_rm_device(device)!=ESP_OK){return false;}device=NULL;}
+    if(bus!=NULL){if(i2c_del_master_bus(bus)!=ESP_OK){return false;}bus=NULL;}return true;
+}
+bool imu_platform_scan_address(unsigned address)
+{
+    return bus!=NULL&&i2c_master_probe(bus,(uint16_t)address,20)==ESP_OK;
+}
 bool imu_platform_recover(void)
 {
     if (device != NULL) {

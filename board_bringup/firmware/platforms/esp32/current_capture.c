@@ -2,6 +2,12 @@
 #include "current_capture.h"
 #include "current_math.h"
 #include "board.h"
+#include "health_diagnostics.h"
+#include "diagnostic_gate.h"
+#include "imu_platform.h"
+#include <stdio.h>
+#include <string.h>
+static diagnostic_gate_t diagnostic_gate;
 #include <stdatomic.h>
 #include <math.h>
 #include "esp_adc/adc_oneshot.h"
@@ -58,7 +64,7 @@ static void load_zero(void)
 /* Skipped deadlines reset aggregation rather than manufacturing catch-up readings. */
 static void current_task(void *argument)
 {
-    (void)argument;
+    (void)argument;atomic_store(&diagnostic_gate.started,true);
     TickType_t wake=xTaskGetTickCount(),period=pdMS_TO_TICKS(CUR_PERIOD_MS);
     current_block_t block={0};
     unsigned count=0;
@@ -66,6 +72,7 @@ static void current_task(void *argument)
     uint16_t sequence=0;
     bool gap=true;
     for (;;) {
+        if(diagnostic_gate_poll(&diagnostic_gate)){count=0;sum_mv=0;gap=true;wake=xTaskGetTickCount();}
         if (atomic_exchange(&zero_requested,false)) {
             float mean=NAN,spread=0;
             bool ok=read_mv(APP_CUR_ZERO_READS,&mean,&spread);
@@ -136,6 +143,27 @@ current_snapshot_t current_capture_snapshot(void)
         if (xQueuePeek(snapshots,&latest,0) == pdTRUE) { value=latest; }
     }
     return value;
+}
+/* Exclusive calibrated experiment; restore pull-down even on failed conversion. */
+bool health_diagnostic_adc(diagnostic_adc_t *result,bool verbose)
+{
+    if(result==NULL||!diagnostic_gate_take(&diagnostic_gate)){return false;}
+    bool ok=true;char line[256];result->zero=zero_mv;
+    if(verbose){(void)snprintf(line,sizeof(line),"# adc: IO%d raw ACS712 OUT (zero %.0f mV, %s)\n",APP_ISENSE_GPIO,(double)zero_mv,ACS_REVERSED?"reversed":"normal");(void)imu_platform_send(line,strlen(line));}
+    unsigned iterations=verbose?20U:1U;
+    for(unsigned i=0;i<iterations;++i){
+        if(adc_oneshot_read(adc,ADC_CHANNEL_9,&result->raw)!=ESP_OK||!read_mv(verbose?64U:200U,&result->mv,&result->spread)){ok=false;break;}
+        if(verbose){bool off;int16_t ma=current_math_ma(result->mv,result->spread,zero_mv,&off);(void)snprintf(line,sizeof(line),"# adc %2u  raw %4d  OUT %6.1f mV  noise %4lu mV  -> %+.3f A\n",i+1U,result->raw,(double)result->mv,(unsigned long)lroundf(result->spread),(double)ma/1000);(void)imu_platform_send(line,strlen(line));vTaskDelay(pdMS_TO_TICKS(250));}
+    }
+    if(verbose&&ok){float off=0,on=0,noise=0,on_noise=0;
+        ok=gpio_pulldown_dis(BOARD_ISENSE_GPIO)==ESP_OK;vTaskDelay(pdMS_TO_TICKS(5)+1U);
+        ok=read_mv(64,&off,&noise)&&ok;
+        ok=(gpio_pulldown_en(BOARD_ISENSE_GPIO)==ESP_OK)&&ok;vTaskDelay(pdMS_TO_TICKS(5)+1U);
+        ok=read_mv(64,&on,&on_noise)&&ok;
+        if(ok){(void)snprintf(line,sizeof(line),"# adc pull-down off %.0f mV (noise %lu), on %.0f mV -> %s\n",(double)off,(unsigned long)lroundf(noise),(double)on,diagnostic_adc_text(off,on,noise,ACS_OFF_MV,ACS_FLOAT_MV));(void)imu_platform_send(line,strlen(line));}
+    }
+    if(gpio_pulldown_en(BOARD_ISENSE_GPIO)!=ESP_OK){ok=false;}
+    diagnostic_gate_release(&diagnostic_gate);return ok;
 }
 void current_capture_zero(void) { atomic_store(&zero_requested,true); }
 bool current_capture_zero_result(current_zero_result_t *result)

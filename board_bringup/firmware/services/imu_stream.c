@@ -5,6 +5,7 @@
 #include "health_window.h"
 #include "health_packets.h"
 #include "health_ble.h"
+#include "health_diagnostics.h"
 #include "mic_capture.h"
 #include "temp_capture.h"
 #include "current_capture.h"
@@ -41,7 +42,12 @@ static void command(char *line)
 {
     while(isspace((unsigned char)*line)){++line;}size_t n=strlen(line);while(n>0&&isspace((unsigned char)line[n-1U])){line[--n]=0;}if(n==0){return;}
     char text[384];current_snapshot_t cur=current_capture_snapshot();
-    if(strcmp(line,"learn")==0){
+    if(strcmp(line,"test")==0||strcmp(line,"selftest")==0){health_diagnostic_test(detector_learning(&health.detector),health.detector.n_learn,config.learn_windows);if(csv){csv_header();}}
+    else if(strcmp(line,"adc")==0){diagnostic_adc_t measured;if(!health_diagnostic_adc(&measured,true)){print_line("# adc FAILED: owner or calibrated read unavailable\n");}}
+    else if(strcmp(line,"scan")==0||strcmp(line,"i2cbb")==0){if(!health_diagnostic_i2c(strcmp(line,"i2cbb")==0)){print_line("# I2C diagnostic or restore failed\n");}}
+    else if(strcmp(line,"mic")==0||strcmp(line,"micscan")==0||strcmp(line,"micoff")==0||strcmp(line,"micon")==0){char detail[512];unsigned mode=strcmp(line,"mic")==0?1U:strcmp(line,"micscan")==0?2U:strcmp(line,"micoff")==0?3U:4U;diagnostic_grade_t grade=health_diagnostic_mic(mode,detail,sizeof(detail));print_line(detail);if(mode==3U&&grade==DIAG_PASS){mic_ok=false;}else if(mode==4U||mode==1U||mode==2U){mic_ok=grade==DIAG_PASS;}}
+    else if(strcmp(line,"mpu")==0){diagnostic_mpu_t r={0};if(health_diagnostic_mpu(&r,false)){(void)snprintf(text,sizeof(text),"# mpu read 14 B | WHO_AM_I 0x%02X | PWR 0x%02X | accel %d %d %d (= %.2f %.2f %.2f g) | die %.1f C | FIFO %u B | ring last %d %d %d, total %u | live vib %.4f g\n",r.id,r.power,r.accel[0],r.accel[1],r.accel[2],(double)r.accel[0]/8192,(double)r.accel[1]/8192,(double)r.accel[2]/8192,(double)r.die,r.fifo,r.last[0],r.last[1],r.last[2],r.total,(double)live_vib);print_line(text);}else{print_line("# mpu read 0 B: diagnostic or restore failed\n");}}
+    else if(strcmp(line,"learn")==0){
         bool cleared=health_port_baseline(0,NULL,NULL);unsigned windows=health.windows;
         (void)health_window_begin(&health,&config);health.windows=windows;
         print_line(cleared?"# relearn: baseline cleared, LEARNING\n":"# ERROR: baseline erase failed; in-memory relearn started\n");
@@ -49,13 +55,13 @@ static void command(char *line)
     else if(strcmp(line,"csv")==0){csv=!csv;print_line(csv?"# output: CSV (send csv again for readable lines)\n":"# output: readable lines\n");if(csv){csv_header();}}
     else if(strcmp(line,"status")==0){
         (void)snprintf(text,sizeof(text),"# mpu %d mic %d probe %d acs712 %d ble %d | %s learn %u/%u | %.3f A (OUT %.0f mV, zero %.0f mV)%s | %.2f C%s\n",health_port_mpu(),mic_ok&&mic_alive,probe_ok,current_ok,health_ble_advertising(),detector_state_name(health.output.state),detector_learn_count(&health.detector),config.learn_windows,(double)cur.ma/1000,(double)cur.out_mv,(double)cur.zero_mv,cur.off?" RIG OFF":"",(double)probe,health.jam?" JAM":"");print_line(text);
-    }else{print_line("# commands: learn | zero (rig on, motor unplugged from J4) | status | csv\n");}
+    }else{print_line("# commands: test | learn | zero (rig on, motor unplugged from J4) | status | adc | csv | mpu | mic | micscan | scan\n");}
 }
 static void commands(void)
 {
     static char line[96];static size_t count;static bool overflow;
     char byte;for(unsigned i=0;i<256U&&imu_platform_command(&byte);++i){
-        if(byte=='\r'||byte=='\n'){if(overflow){print_line("# commands: learn | zero (rig on, motor unplugged from J4) | status | csv\n");}else{line[count]=0;command(line);}count=0;overflow=false;}
+        if(byte=='\r'||byte=='\n'){if(overflow){print_line("# commands: test | learn | zero (rig on, motor unplugged from J4) | status | adc | csv | mpu | mic | micscan | scan\n");}else{line[count]=0;command(line);}count=0;overflow=false;}
         else if(!overflow){if(count+1U<sizeof(line)){line[count++]=byte;}else{overflow=true;}}
     }
 }
@@ -96,11 +102,14 @@ static void run_health(void)
         clock_io.yield_tick();
     }
     char text[512];current_snapshot_t cur=current_capture_snapshot();
-    (void)snprintf(text,sizeof(text),"# machine_health | MPU-6050 %s | mic %s | DS18B20 %s | ACS712 %s (zero %.0f mV) | baseline %s\n",mpu_started&&health_port_mpu()?"ok":"MISSING",mic_ok?"ok":"MISSING",(probe_answered||temp_capture_present())?"ok":"MISSING",current_ok?"on":"off",(double)cur.zero_mv,restored?"restored from flash (send 'learn' to relearn)":"none, LEARNING");print_line(text);print_line("# type 'csv' for CSV output. One line every 10 s:\n");
+    (void)snprintf(text,sizeof(text),"# machine_health | MPU-6050 %s | mic %s | DS18B20 %s | ACS712 %s (zero %.0f mV) | baseline %s\n",mpu_started&&health_port_mpu()?"ok":"MISSING",mic_ok?"ok":"MISSING",(probe_answered||temp_capture_present())?"ok":"MISSING",current_ok?"on":"off",(double)cur.zero_mv,restored?"restored from flash (send 'learn' to relearn)":"none, LEARNING");/* Summary printed immediately before boot self-test below. */
     uint8_t initial_status[HEALTH_STATUS_BYTES];health_pack_status(initial_status,&health.output,health.features,flags,(uint16_t)health.detector.n_learn,(uint16_t)config.learn_windows,0,(float)cur.out_mv);health_ble_publish(true,initial_status);
     float initial_values[5]={0,NAN,(float)cur.out_mv,NAN,0};uint8_t initial_live[HEALTH_LIVE_BYTES];health_pack_live(initial_live,(uint8_t)health.output.state,flags,initial_values);health_ble_publish(false,initial_live);
     bool ble_started=health_ble_start(),ble_announced=false;
     if(!ble_started){print_line("# BLE init failed\n");}
+    if(ble_started){uint64_t wait=clock_io.now_us();while(!health_ble_advertising()&&clock_io.now_us()-wait<2000000ULL){clock_io.yield_tick();}}
+    print_line(text);health_diagnostic_test(detector_learning(&health.detector),health.detector.n_learn,config.learn_windows);
+    print_line("# type 'test' to run the self-test again, 'csv' for CSV output. One line every 10 s:\n");
     uint64_t start=clock_io.now_us(),live_time=start;bool collecting=false;
     for(;;){
         if(ble_started&&!ble_announced&&health_ble_advertising()){(void)snprintf(text,sizeof(text),"# BLE advertising as %s\n",health_ble_name());print_line(text);ble_announced=true;}
