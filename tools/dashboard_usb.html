@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>machine_ecg dashboard (USB)</title>
+<style>
+  :root{--bg:#0f1419;--card:#18202a;--fg:#e6edf3;--mut:#8b98a5}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,Segoe UI,sans-serif;padding:16px}
+  h1{font-size:18px;margin:0 0 12px}
+  .bar{display:flex;gap:12px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+  button{background:#2f81f7;color:#fff;border:0;border-radius:6px;padding:8px 16px;font-size:14px;cursor:pointer}
+  #status{color:var(--mut)}
+  .stats{display:flex;gap:18px;margin-bottom:12px;color:var(--mut)}
+  .stats b{color:var(--fg);font-variant-numeric:tabular-nums}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .plot{background:var(--card);border-radius:8px;padding:8px 10px}
+  .plot .hd{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px}
+  .plot .nm{font-weight:600}
+  .plot .val{font-size:22px;font-variant-numeric:tabular-nums}
+  canvas{width:100%;height:190px;display:block}
+  select{background:var(--card);color:var(--fg);border:1px solid #3a4552;border-radius:6px;padding:6px}
+  @media(max-width:800px){.grid{grid-template-columns:1fr}}
+</style></head><body>
+<h1>machine_ecg: IMU (6 axes), microphone, and temperature over USB serial</h1>
+<div class="bar">
+  <button id="btn">Connect</button>
+  <label>LPF <select id="lpf"><option value="0">off</option><option value="50">50 Hz</option><option value="100" selected>100 Hz</option><option value="200">200 Hz</option></select></label>
+  <label>Savitzky-Golay <select id="sg"><option value="0">off</option><option value="7">7 pts</option><option value="15" selected>15 pts</option><option value="31">31 pts</option><option value="63">63 pts</option></select> order 3</label>
+  <label>Window <select id="win"><option value="2">2 s</option><option value="5" selected>5 s</option><option value="10">10 s</option></select></label>
+  <span id="status">Not connected. Needs Chrome or Edge.</span>
+</div>
+<div class="stats">
+  <span>Sample rate <b id="vr">–</b> Hz</span>
+  <span>|a| <b id="vm">–</b> g</span>
+  <span>Mic rate <b id="mr">–</b> Hz</span><span>Mic lost <b id="mg">0</b> of <b id="mp">0</b></span>
+  <span>Probe <b id="tp">&ndash;</b> &deg;C</span><span>MPU die <b id="td">&ndash;</b> &deg;C</span>
+  <span>Lost packets <b id="vg">0</b> of <b id="vp">0</b></span><span>Resyncs <b id="rs">0</b></span>
+</div>
+<div class="grid" id="grid"></div>
+<div class="grid" style="margin-top:10px">
+  <div class="plot"><div class="hd"><span class="nm" style="color:#4dd0e1">Mic waveform <small style="color:var(--mut)">(DC removed, last 200 ms)</small></span><span class="val" id="mlvl" style="color:#4dd0e1">–</span></div><canvas id="mwav"></canvas></div>
+  <div class="plot"><div class="hd"><span class="nm" style="color:#ffd54f">Mic spectrum <small style="color:var(--mut)">(FFT 2048, Hann, normalized to peak = 1)</small></span><span class="val" id="mpk" style="color:#ffd54f">–</span></div><canvas id="mfft"></canvas></div>
+</div>
+<script>
+const FS=1000, MAXN=FS*10, HDR=10;
+// scales must match config.h: accel +-4 g (8192 LSB/g), gyro +-500 dps (65.5 LSB/dps)
+const AX=[
+ {n:'Accel X',u:'g',s:8192,c:'#ff6b6b'},{n:'Gyro X',u:'°/s',s:65.5,c:'#ff9f43'},
+ {n:'Accel Y',u:'g',s:8192,c:'#4ecb71'},{n:'Gyro Y',u:'°/s',s:65.5,c:'#b8e04a'},
+ {n:'Accel Z',u:'g',s:8192,c:'#58a6ff'},{n:'Gyro Z',u:'°/s',s:65.5,c:'#c08bff'}];
+// data index in packet: ax,ay,az,gx,gy,gz = 0..5 ; display order is X/gX, Y/gY, Z/gZ
+const IDX=[0,3,1,4,2,5];
+const buf=AX.map(()=>new Float32Array(MAXN));
+// ---- display filters: LPF (2nd-order Butterworth biquad, applied as samples arrive), then Savitzky-Golay (cubic, applied at draw) ----
+let bq={b0:1,b1:0,b2:0,a1:0,a2:0}, bqOn=false; const bqs=AX.map(()=>({x1:0,x2:0,y1:0,y2:0,init:false}));
+function setLpf(){const fc=+$('lpf').value; bqOn=fc>0; bqs.forEach(s=>s.init=false);
+  if(!bqOn)return; const w=Math.tan(Math.PI*fc/FS),k=Math.SQRT2,n=1/(1+k*w+w*w);
+  bq={b0:w*w*n,b1:2*w*w*n,b2:w*w*n,a1:2*(w*w-1)*n,a2:(1-k*w+w*w)*n};}
+function lpf(k,x){if(!bqOn)return x;const s=bqs[k];
+  if(!s.init){s.x1=s.x2=s.y1=s.y2=x;s.init=true;return x;}
+  const y=bq.b0*x+bq.b1*s.x1+bq.b2*s.x2-bq.a1*s.y1-bq.a2*s.y2; s.x2=s.x1;s.x1=x;s.y2=s.y1;s.y1=y;return y;}
+// SG smoothing coefficients for a symmetric window of m points, polynomial order p (least squares, solved by Gaussian elimination)
+function sgCoef(m,p){const h=(m-1)/2,A=[];
+  for(let i=0;i<=p;i++){A.push([]);for(let j=0;j<=p;j++){let s=0;for(let t=-h;t<=h;t++)s+=Math.pow(t,i+j);A[i].push(s);}A[i].push(i==0?1:0);}
+  for(let c=0;c<=p;c++){let r=c;for(let i=c+1;i<=p;i++)if(Math.abs(A[i][c])>Math.abs(A[r][c]))r=i;[A[c],A[r]]=[A[r],A[c]];
+    for(let i=0;i<=p;i++)if(i!=c){const f=A[i][c]/A[c][c];for(let j=c;j<=p+1;j++)A[i][j]-=f*A[c][j];}}
+  const a0=A.map((r,i)=>r[p+1]/r[i]); // first row of (M^T M)^-1 applied to e0
+  const out=[];for(let t=-h;t<=h;t++){let s=0;for(let i=0;i<=p;i++)s+=a0[i]*Math.pow(t,i);out.push(s);}return out;}
+let sgW=15,sgC=null;
+function setSg(){sgW=+$('sg').value;sgC=sgW?sgCoef(sgW,3):null;}
+let head=0,count=0,lastSeq=-1,lost=0,pkts=0,samplesWin=0,tWin=performance.now(),device=null;
+const $=id=>document.getElementById(id);
+const plots=AX.map((a,i)=>{
+  const d=document.createElement('div');d.className='plot';
+  d.innerHTML=`<div class="hd"><span class="nm" style="color:${a.c}">${a.n}</span><span class="val" style="color:${a.c}">–</span></div><canvas></canvas>`;
+  $('grid').appendChild(d);
+  return {cv:d.querySelector('canvas'),val:d.querySelector('.val')};
+});
+
+// ---- microphone: 16 kHz int16, FFT of the last 2048 samples ----
+const MFS=16000, MN=MFS*2, NF=2048;
+const mbuf=new Float32Array(MN); let mhead=0,mcount=0,mlast=-1,mlost=0,mpk=0,msWin=0,mtWin=performance.now(),dc=0;
+function onMic(ev){
+  const d=ev.target.value, n=d.getUint16(8,true), seq=d.getUint16(2,true);
+  if(mlast>=0){const gap=(seq-mlast-1)&0xffff; if(gap&&gap<1000) mlost+=gap;}
+  mlast=seq; mpk++;
+  for(let i=0;i<n;i++){
+    const v=d.getInt16(HDR+i*2,true)/32768;
+    dc+=(v-dc)*0.0005;                      // slow DC tracker (about 0.13 s), the mic has a fixed offset
+    mbuf[mhead]=v-dc; mhead=(mhead+1)%MN; if(mcount<MN)mcount++;
+  }
+  msWin+=n;
+}
+const hann=new Float32Array(NF).map((_,i)=>0.5-0.5*Math.cos(2*Math.PI*i/(NF-1)));
+const rev=new Uint16Array(NF);for(let i=0;i<NF;i++){let r=0;for(let b=0;b<11;b++)if(i&(1<<b))r|=1<<(10-b);rev[i]=r;}
+const cosT=new Float32Array(NF/2).map((_,i)=>Math.cos(2*Math.PI*i/NF)), sinT=new Float32Array(NF/2).map((_,i)=>-Math.sin(2*Math.PI*i/NF));
+const re=new Float32Array(NF), im=new Float32Array(NF), spec=new Float32Array(NF/2);
+function fft(){
+  for(let i=0;i<NF;i++){re[rev[i]]=mbuf[(mhead-NF+i+MN)%MN]*hann[i];im[rev[i]]=0;}
+  for(let len=2;len<=NF;len<<=1){const h=len>>1,st=NF/len;
+    for(let i=0;i<NF;i+=len)for(let j=0;j<h;j++){
+      const c=cosT[j*st],s=sinT[j*st],a=i+j,b=a+h,tr=re[b]*c-im[b]*s,ti=re[b]*s+im[b]*c;
+      re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti;}}
+  for(let k=0;k<NF/2;k++){const m=Math.hypot(re[k],im[k]);spec[k]=spec[k]*0.6+m*0.4;}   // light smoothing
+}
+function setup(cv){const r=cv.getBoundingClientRect(),dpr=devicePixelRatio||1;
+  if(cv.width!==Math.round(r.width*dpr)){cv.width=Math.round(r.width*dpr);cv.height=Math.round(r.height*dpr);}
+  const c=cv.getContext('2d');c.clearRect(0,0,cv.width,cv.height);c.font=(11*dpr)+'px system-ui';return [c,cv.width,cv.height,dpr];}
+function drawMic(){
+  let [c,W,H,dpr]=setup($('mwav'));
+  const n=Math.min(mcount,MFS*0.2|0);
+  c.strokeStyle='#2a3441';c.fillStyle='#8b98a5';c.beginPath();c.moveTo(0,H/2);c.lineTo(W,H/2);c.stroke();
+  if(n>10){
+    let pk=0.01;for(let i=0;i<n;i+=2)pk=Math.max(pk,Math.abs(mbuf[(mhead-1-i+MN)%MN]));
+    c.fillText('±'+pk.toFixed(3)+' FS',4,12*dpr);
+    c.strokeStyle='#4dd0e1';c.lineWidth=1.2*dpr;c.beginPath();
+    const px=Math.max(1,Math.floor(n/(W/2)));
+    for(let i=0;i<n;i+=px){const x=W-W*(n-i)/(MFS*0.2),v=mbuf[(mhead-n+i+MN)%MN];const y=H/2-v/pk*H*0.45;i?c.lineTo(x,y):c.moveTo(x,y);}
+    c.stroke();
+    let ss=0;for(let i=0;i<n;i++){const v=mbuf[(mhead-1-i+MN)%MN];ss+=v*v;}
+    const rms=Math.sqrt(ss/n);$('mlvl').textContent=(20*Math.log10(rms+1e-9)).toFixed(1)+' dBFS';
+  }
+  [c,W,H,dpr]=setup($('mfft'));
+  if(mcount>=NF){
+    fft();
+    let mx=1e-9,mk=0;for(let k=3;k<NF/2;k++)if(spec[k]>mx){mx=spec[k];mk=k;}   // ignore bins below ~23 Hz
+    c.strokeStyle='#2a3441';c.fillStyle='#8b98a5';c.lineWidth=1;
+    for(let f=0;f<=8000;f+=1000){const x=f/8000*W;c.beginPath();c.moveTo(x,0);c.lineTo(x,H-14*dpr);c.stroke();c.fillText(f>=1000?(f/1000)+'k':f,x+2,H-3);}
+    for(let v=0.25;v<1;v+=0.25){const y=(H-14*dpr)*(1-v);c.beginPath();c.moveTo(0,y);c.lineTo(W,y);c.stroke();c.fillText(v.toFixed(2),4,y-2);}
+    c.beginPath();c.moveTo(0,H-14*dpr);
+    for(let k=1;k<NF/2;k++){c.lineTo(k/(NF/2)*W,(H-14*dpr)*(1-Math.min(1,spec[k]/mx)));}
+    c.lineTo(W,H-14*dpr);c.closePath();c.fillStyle='rgba(255,213,79,0.25)';c.fill();
+    c.strokeStyle='#ffd54f';c.lineWidth=1.3*dpr;c.stroke();
+    $('mpk').textContent='peak '+Math.round(mk*MFS/NF)+' Hz';
+  }
+  $('mg').textContent=mlost;$('mp').textContent=mpk;
+  const now=performance.now();
+  if(now-mtWin>=1000){$('mr').textContent=Math.round(msWin*1000/(now-mtWin));msWin=0;mtWin=now;}
+}
+
+// ---- temperature: 1 Hz, DS18B20 in 1/16 C (0x8000 = invalid), MPU-6050 die temp raw (C = raw/340 + 36.53) ----
+function onTemp(ev){
+  const d=ev.target.value, ds=d.getInt16(HDR,true), die=d.getInt16(HDR+2,true);
+  $('tp').textContent=ds===-32768?'no probe':(ds/16).toFixed(2);
+  $('td').textContent=(die/340+36.53).toFixed(1);
+}
+function onPacket(ev){
+  const d=ev.target.value, n=d.getUint16(8,true), seq=d.getUint16(2,true);
+  if(lastSeq>=0){const gap=(seq-lastSeq-1)&0xffff; if(gap&&gap<1000) lost+=gap;}
+  lastSeq=seq; pkts++;
+  for(let i=0;i<n;i++){
+    const o=HDR+i*12;
+    for(let k=0;k<6;k++) buf[k][head]=lpf(k,d.getInt16(o+2*IDX[k],true)/AX[k].s);
+    head=(head+1)%MAXN; if(count<MAXN)count++;
+  }
+  samplesWin+=n;
+}
+
+// ---- USB serial (Web Serial) ----
+// Frame from the firmware built with -DUSB_STREAM=1: A5 5A | type | flags | seq u16 | t0 u32 | n u16 | payload.
+// The handlers above expect a DataView that starts at `type` (header HDR = 10 bytes), so each frame is sliced from there.
+let port=null,reader=null,running=false,resync=0;
+const NEED={1:n=>n*12,2:n=>n*2,4:n=>4,6:n=>20}, NMAXF={1:64,2:512,4:2,6:1};
+let rb=new Uint8Array(1<<16),rl=0;
+function feed(chunk){
+  if(rl+chunk.length>rb.length){const nb=new Uint8Array(Math.max(rb.length*2,rl+chunk.length));nb.set(rb.subarray(0,rl));rb=nb;}
+  rb.set(chunk,rl);rl+=chunk.length;
+  let i=0;
+  for(;;){
+    let j=-1;for(let k=i;k+1<rl;k++){if(rb[k]===0xA5&&rb[k+1]===0x5A){j=k;break;}}
+    if(j<0){i=Math.max(i,rl-1);break;}                         // boot text and noise are skipped
+    if(rl-j<12){i=j;break;}
+    const typ=rb[j+2], n=rb[j+10]|(rb[j+11]<<8);
+    if(!(typ in NEED)||n>NMAXF[typ]){i=j+1;resync++;continue;}
+    const end=j+12+NEED[typ](n);
+    if(rl<end){i=j;break;}
+    const dv=new DataView(rb.buffer.slice(rb.byteOffset+j+2,rb.byteOffset+end)), ev={target:{value:dv}};
+    if(typ===1)onPacket(ev);else if(typ===2)onMic(ev);else if(typ===4)onTemp(ev);
+    i=end;
+  }
+  rb.copyWithin(0,i,rl);rl-=i;
+}
+async function connect(){
+  try{
+    $('status').textContent='Choose the ESP32 serial port (USB Serial Device) in the popup...';
+    port=await navigator.serial.requestPort({filters:[{usbVendorId:0x303A}]});
+    await port.open({baudRate:115200,bufferSize:262144});
+    try{await port.setSignals({dataTerminalReady:false,requestToSend:false});}catch(e){}
+    lastSeq=-1;lost=0;pkts=0;mlast=-1;mlost=0;mpk=0;rl=0;resync=0;
+    running=true;$('btn').textContent='Disconnect';
+    $('status').textContent='Reading USB serial. Needs the USB_STREAM firmware; data starts about 5 s after a board reset.';
+    while(port.readable&&running){
+      reader=port.readable.getReader();
+      try{for(;;){const {value,done}=await reader.read();if(done)break;if(value)feed(value);}}
+      catch(e){$('status').textContent='Read error: '+e.message;}
+      finally{reader.releaseLock();}
+    }
+    await port.close();
+    $('status').textContent='Disconnected.';
+  }catch(e){$('status').textContent='Error: '+e.message;}
+  running=false;port=null;$('btn').textContent='Connect';
+}
+$('btn').onclick=async()=>{ if(running){running=false;try{await reader.cancel();}catch(e){}} else connect(); };
+
+$('lpf').onchange=setLpf;$('sg').onchange=setSg;setLpf();setSg();
+function niceStep(s){const p=Math.pow(10,Math.floor(Math.log10(s))),f=s/p;return(f<1.5?1:f<3.5?2:f<7.5?5:10)*p;}
+function drawPlot(k){
+  const {cv,val}=plots[k],ctx=cv.getContext('2d'),a=AX[k];
+  const r=cv.getBoundingClientRect(),dpr=devicePixelRatio||1;
+  if(cv.width!==Math.round(r.width*dpr)){cv.width=Math.round(r.width*dpr);cv.height=Math.round(r.height*dpr);}
+  const W=cv.width,H=cv.height; ctx.clearRect(0,0,W,H);
+  const winS=+$('win').value, n=Math.min(count,winS*FS), b=buf[k];
+  let lo=-1,hi=1;
+  if(n){lo=1e9;hi=-1e9;for(let i=0;i<n;i+=4){const v=b[(head-1-i+MAXN)%MAXN];if(v<lo)lo=v;if(v>hi)hi=v;}
+    const minSpan=a.u==='g'?0.1:2; if(hi-lo<minSpan){const m=(lo+hi)/2;lo=m-minSpan/2;hi=m+minSpan/2;}
+    const m=(hi-lo)*0.1;lo-=m;hi+=m;}
+  const y=v=>H-(v-lo)/(hi-lo)*H;
+  ctx.font=(11*dpr)+'px system-ui';ctx.fillStyle='#8b98a5';ctx.strokeStyle='#2a3441';ctx.lineWidth=1;
+  const step=niceStep((hi-lo)/4);
+  for(let g=Math.ceil(lo/step)*step;g<=hi;g+=step){ctx.beginPath();ctx.moveTo(0,y(g));ctx.lineTo(W,y(g));ctx.stroke();ctx.fillText(g.toFixed(step<1?2:0)+' '+a.u,4,y(g)-3);}
+  ctx.strokeStyle=a.c;ctx.lineWidth=1.5*dpr;ctx.beginPath();
+  const px=Math.max(1,Math.floor(n/(W/2))), x0=W-n/(winS*FS)*W;
+  const sg=sgC&&n>sgW?sgC:null,hw=(sgW-1)>>1;
+  for(let i=0;i<n;i+=px){const x=i/(winS*FS)*W+x0;let v;
+    if(sg){const c=Math.min(Math.max(i,hw),n-1-hw);v=0;for(let t=0;t<sgW;t++)v+=sg[t]*b[(head-n+c-hw+t+MAXN)%MAXN];}
+    else v=b[(head-n+i+MAXN)%MAXN];
+    i?ctx.lineTo(x,y(v)):ctx.moveTo(x,y(v));}
+  ctx.stroke();
+  if(count) val.textContent=b[(head-1+MAXN)%MAXN].toFixed(a.u==='g'?3:1)+' '+a.u;
+}
+function frame(){
+  for(let k=0;k<6;k++)drawPlot(k);
+  drawMic();
+  if(count){const l=(head-1+MAXN)%MAXN;$('vm').textContent=Math.hypot(buf[0][l],buf[2][l],buf[4][l]).toFixed(3);}
+  $('rs').textContent=resync;$('vg').textContent=lost;$('vp').textContent=pkts;
+  const now=performance.now();
+  if(now-tWin>=1000){$('vr').textContent=Math.round(samplesWin*1000/(now-tWin));samplesWin=0;tWin=now;}
+  requestAnimationFrame(frame);
+}
+frame();
+if(!navigator.serial)$('status').textContent='Web Serial not available: use Chrome or Edge.';
+</script></body></html>

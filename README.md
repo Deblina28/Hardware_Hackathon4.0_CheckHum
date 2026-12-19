@@ -33,7 +33,7 @@ Our inspiration: before a bike accident, our teammate Snehal's bike had been mak
 | Folder | What |
 |---|---|
 | [`firmware/`](firmware/) | ESP-IDF project for the Glyph ESP32-S3 (generated step by step with FirmGen). Source in `firmware/firmware/`, browser BLE dashboard in `firmware/firmware/tools/` |
-| [`tools/`](tools/) | Laptop side: recorder dashboard (Web Serial), chipped/healthy model `gear_model.py`, trained model `gear_model.npz`, model document `GEAR_MODEL.md` |
+| [`tools/`](tools/) | Laptop side: recorder and live-prediction dashboard `dashboard_record.html` (Web Serial), live plots `dashboard_usb.html`, chipped/healthy model `gear_model.py`, trained model `gear_model.npz`, model document [`GEAR_MODEL.md`](tools/GEAR_MODEL.md) |
 | [`pcb/`](pcb/) | KiCad 10 schematic and PCB, submitted Gerbers, schematic PDF, images ([pcb/README.md](pcb/README.md)) |
 | [`cad/`](cad/) | Enclosure and gearbox rig: STL, STEP, Fusion and CadQuery source ([cad/README.md](cad/README.md)) |
 | [`sources/`](sources/) | Board reference (schematic and wiring PDF) given to FirmGen as its source document |
