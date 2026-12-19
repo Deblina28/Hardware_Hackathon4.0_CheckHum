@@ -5,7 +5,7 @@ Files: `gear_model.py` (features, training, server), `gear_model.npz` (trained m
 
 ## 1. What we are trying to do
 
-machine_ecg is a clip-on puck that listens to a machine the way an ECG listens to a heart. The puck has an MPU-6050 (accel and gyro), an ICS-43434 microphone and temperature probes, all on an ESP32-S3 Glyph. It streams over USB.
+machine_ecg (CheckHum) is a clip-on device that listens to a machine the way an ECG listens to a heart. The device has an MPU-6050 (accel and gyro), an ICS-43434 microphone and temperature probes, all on an ESP32-S3 Glyph. It streams over USB.
 
 The demo machine is a BO-motor gearbox rig. The question for the model is one binary decision:
 
@@ -56,7 +56,7 @@ All band powers are log of the share of total power (relative), so overall gain,
 - **Mic spectrum:** 16 log-spaced bands from 50 Hz to 7.8 kHz, plus kurtosis and crest factor.
 - **Mic envelope:** relative power at the motor rate f0 and at f0/7, 2f0/7, 3f0/7 (an intermediate shaft turning at f0/7), plus envelope kurtosis.
 - **IMU, per axis (6 axes):** 15 bands from 3 to 480 Hz, power at the first three harmonics of f0, and kurtosis.
-- **IMU magnitudes:** the same band features on |accel_AC| and |gyro_AC|. These do not depend on how the puck is rotated.
+- **IMU magnitudes:** the same band features on |accel_AC| and |gyro_AC|. These do not depend on how the device is rotated.
 - **f0** (motor rate, about 88-103 Hz) is estimated each window from the accel spectrum between 85 and 108 Hz.
 
 ### 3.4 Classifier

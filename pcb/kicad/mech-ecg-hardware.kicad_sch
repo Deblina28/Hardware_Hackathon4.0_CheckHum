@@ -2273,7 +2273,7 @@
 		)
 		(uuid "c2ca6355-d7fc-52f1-bb2b-08999d3d9d73")
 	)
-	(text "Rig GND is joined to puck GND (needed for the ACS712 output).\nJ3 polarity matters: pin 1 = +5 V (red). \nJ1-J4 are plain solder pads (no terminals)."
+	(text "Rig GND is joined to device GND (needed for the ACS712 output).\nJ3 polarity matters: pin 1 = +5 V (red). \nJ1-J4 are plain solder pads (no terminals)."
 		(exclude_from_sim no)
 		(at 233.172 217.932 0)
 		(effects

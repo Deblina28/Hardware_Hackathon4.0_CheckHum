@@ -17,7 +17,7 @@ Our inspiration: before a bike accident, our teammate Snehal's bike had been mak
 
 ## What CheckHum does
 
-- A palm-sized puck (45.5 x 62.5 mm PCB) sits on top of an existing machine. No rewiring, no opening the machine, no downtime to fit it. Move it to the next machine tomorrow.
+- The palm-sized CheckHum device (45.5 x 62.5 mm PCB) sits on top of an existing machine. No rewiring, no opening the machine, no downtime to fit it. Move it to the next machine tomorrow.
 - It records vibration (MPU-6050, 6 axes at 1 kHz), sound (ICS-43434 mic at 16 kHz) and motor temperature (DS18B20) and streams them raw over USB (and Bluetooth LE).
 - A model on the laptop turns every 2 s of vibration and sound into a **HEALTHY / CHIPPED** verdict for the gear, with a probability and a 60 s history.
 - To test it we built a 3D-printed gearbox rig with swappable gears (healthy, four wear stages, chipped tooth) and three load caps, so faults are known and repeatable.
@@ -25,7 +25,7 @@ Our inspiration: before a bike accident, our teammate Snehal's bike had been mak
 ## Target users
 
 - Small and medium workshops, PCB fabrication lines and CNC/VMC shops with older machines that have no built-in monitoring.
-- Maintenance technicians who want an early warning without installing a fixed system on every machine: one puck can be moved from machine to machine.
+- Maintenance technicians who want an early warning without installing a fixed system on every machine: one CheckHum device can be moved from machine to machine.
 - Plants that cannot justify an industrial condition-monitoring system per machine.
 
 ## Repository layout
@@ -72,7 +72,7 @@ Order total Rs 2,953 (parts Rs 2,854 + delivery Rs 99), including unused spares.
 | IO10 | ADC | ACS712 OUT on J5 (VCC from the 5 V rig supply) |
 | IO21 | LED | on-board status LED |
 
-Rig power path: 5 V charger -> J3 (pin 1 = +5 V) -> D1 -> J4 pin 1 -> ACS712 IP- -> IP+ -> motor +; motor - -> J4 pin 2 (GND). The rig ground is common with the puck ground. J3 polarity matters.
+Rig power path: 5 V charger -> J3 (pin 1 = +5 V) -> D1 -> J4 pin 1 -> ACS712 IP- -> IP+ -> motor +; motor - -> J4 pin 2 (GND). The rig ground is common with the CheckHum device ground. J3 polarity matters.
 
 ## Build steps
 
@@ -84,7 +84,7 @@ Rig power path: 5 V charger -> J3 (pin 1 = +5 V) -> D1 -> J4 pin 1 -> ACS712 IP-
 
 ### 2. Enclosure and test rig
 
-Print the parts in `cad/`: enclosure `cad/enclosure/TOP.stl` and `BOTTOM.stl`; gearbox frame and cap `cad/gearbox/out_v5/GB_FRAME.stl` and `CAP.stl`; the gear pairs in `cad/gearbox/out_v5/gears/` (healthy, `G1_wear1` to `G4_wear4`, `GX_chipped`) and the load caps `load_cap_L1` to `L3`. Fix the puck to the rig plate so it feels the gearbox vibration.
+Print the parts in `cad/`: enclosure `cad/enclosure/TOP.stl` and `BOTTOM.stl`; gearbox frame and cap `cad/gearbox/out_v5/GB_FRAME.stl` and `CAP.stl`; the gear pairs in `cad/gearbox/out_v5/gears/` (healthy, `G1_wear1` to `G4_wear4`, `GX_chipped`) and the load caps `load_cap_L1` to `L3`. Fix the CheckHum device to the rig plate so it feels the gearbox vibration.
 
 ### 3. Firmware
 
@@ -124,8 +124,8 @@ Only one program can hold the USB port: close the serial monitor before using th
 - **Optimistic result.** The first dataset was recorded in two sessions (healthy first, chipped about 20 minutes later), so the model may partly recognise the session. Features are relative (no DC level, orientation, temperature or absolute loudness) to reduce this, and a second dataset with interleaved classes, three loads and two environments is being recorded.
 - **Healthy vs chipped at no load only.** Detection is verified for the healthy and chipped gears without load. The three loads and the four wear stages are printed and being recorded, but not trained or verified yet.
 - **No current sensing in the model.** The PCB has the ACS712 input (J5), but the current firmware and model do not use current. It was left out because there was not enough time in the hackathon to test it on the rig and to verify the current data and its parameters.
-- **Classification runs on the laptop**, not on the ESP32-S3. The puck needs a USB connection to a laptop running the model server.
-- **Test rig, not a factory machine.** All data comes from a BO gear motor and a 3D-printed gearbox; the puck has not yet been tested on a real industrial machine.
+- **Classification runs on the laptop**, not on the ESP32-S3. The CheckHum device needs a USB connection to a laptop running the model server.
+- **Test rig, not a factory machine.** All data comes from a BO gear motor and a 3D-printed gearbox; the CheckHum device has not yet been tested on a real industrial machine.
 - **Mic DC offset**: the mic shows a large DC offset in a quiet room; the model high-pass filters it out, but the wiring should be checked.
 - R1 (4.7 kOhm) and the M2/M3 mounting hardware are not in the shop order and were bought locally.
 

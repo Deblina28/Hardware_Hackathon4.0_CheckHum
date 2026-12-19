@@ -2,7 +2,7 @@
 
 Team 53 THUPID, PCB Cupid Hardware Hackathon 4.0.
 
-3D-printed parts for the CheckHum puck and for the gearbox rig used to record healthy, worn and chipped gears.
+3D-printed parts for the CheckHum device and for the gearbox rig used to record healthy, worn and chipped gears.
 
 | Gearbox rig | Gearbox rig, other side | Gear sets and load caps |
 |---|---|---|
@@ -12,7 +12,7 @@ Team 53 THUPID, PCB Cupid Hardware Hackathon 4.0.
 
 | Path | What |
 |---|---|
-| `enclosure/TOP.stl`, `enclosure/BOTTOM.stl`, `enclosure/BOTTOM.3mf` | Printed enclosure shells for the 45.5 x 62.5 mm puck PCB (`BOTTOM.3mf` is the print project) |
+| `enclosure/TOP.stl`, `enclosure/BOTTOM.stl`, `enclosure/BOTTOM.3mf` | Printed enclosure shells for the 45.5 x 62.5 mm CheckHum PCB (`BOTTOM.3mf` is the print project) |
 | `enclosure/EnclosureC.stl` | Enclosure variant C |
 | `enclosure/build_v5.py`, `enclosure/assembly_v5.py` | CadQuery source of the v5 enclosure and its assembly check |
 | `enclosure/out/full_assembly_v5.step` | v5 enclosure assembly |
