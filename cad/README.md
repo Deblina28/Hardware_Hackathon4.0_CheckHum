@@ -14,7 +14,7 @@ Team 53 THUPID, PCB Cupid Hardware Hackathon 4.0.
 | `enclosure/out/full_assembly_v5.step` | v5 enclosure assembly |
 | `gearbox/build_gearbox_v5.py` | CadQuery source of the v5 gearbox: frame, cap, gear pair in every condition, load caps |
 | `gearbox/build_full_rig_v5.py` | Builds the full rig assembly |
-| `gearbox/out_v5/` | Gearbox frame and cap (`GB_FRAME.stl`, `CAP.stl`, `frame.step`), fit test coupon, gearbox and full-rig assemblies (`.step`, Fusion `.f3d`), and a side-by-side comparison of all gears and load caps |
+| `gearbox/out_v5/` | Gearbox frame and cap (`GB_FRAME.stl`, `CAP.stl`, `frame.step`), fit test coupon, gearbox assembly (`gearbox_on_rig_G0.step`), full-rig assembly (`full_rig_G0_healthy.step.zip`, Fusion `full_rig_G0_healthy.f3d`), and a side-by-side comparison of all gears and load caps (`gears_and_load_caps_comparison.step.zip`). The two large STEP files are zipped; unzip them before opening |
 | `gearbox/out_v5/gears/` | Gear pairs to print: `healthy`, four wear stages `G1_wear1` to `G4_wear4`, `GX_chipped` (one chipped tooth); each as `_gear_in` and `_gear_out`. Load caps `load_cap_L1` to `L3` |
 
 ## Why a printed gearbox
