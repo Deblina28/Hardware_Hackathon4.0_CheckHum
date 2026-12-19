@@ -11,7 +11,7 @@
 #define IMU_DLPF_CFG 0
 #define IMU_ACCEL_FS_SEL 1
 #define IMU_GYRO_FS_SEL 1
-#define IMU_SAMPLE_BYTES 12
+#define IMU_SAMPLE_BYTES 6
 #define IMU_PKT_SAMPLES 18
 #define IMU_SETTLE_MS 100
 #define PKT_IMU 1
@@ -59,8 +59,8 @@
 #define ACS_AVG 32
 #define CUR_PERIOD_MS 20
 #define PKT_CUR 3
-#define APP_CUR_SAMPLES 25U
-#define APP_CUR_QUEUE 4U
+#define APP_CUR_SAMPLES 1U
+#define APP_CUR_QUEUE 64U
 #define APP_CUR_STACK_BYTES 4096U
 #define APP_CUR_ZERO_READS 400U
 #define APP_CUR_ZERO_MIN_MV 2200.0
@@ -76,4 +76,9 @@
 #define DET_SLOPE_EVERY 6
 #define DET_TTL_H 2.0
 #define WIN_S 10.0
+#define LIVE_PERIOD_MS 500
+#define JAM_K 1.8
+#define JAM_ABS_A 0.6
+#define JAM_TICKS 4
+#define APP_LED_GPIO 21
 #endif

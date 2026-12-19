@@ -1,365 +1,117 @@
-/* Single-owner IMU command, encoding and retry policy. */
+/* Machine-health controller; numerical windows and peripheral seams are portable. */
 #include "imu_stream.h"
 #include "imu_platform.h"
-#include "app_config.h"
-#include "imu_ble.h"
-#include "imu_ble_packet.h"
-#include <stdio.h>
-#include <inttypes.h>
-#include <string.h>
-#include <math.h>
+#include "health_port.h"
+#include "health_window.h"
 #include "mic_capture.h"
 #include "temp_capture.h"
 #include "current_capture.h"
-static bool cur_usb_gap;
-static uint16_t temp_sequence;
-static bool temp_usb_gap;
-static bool mic_usb_gap=true;
-static uint64_t mic_square_sum, mic_sample_count;
-static uint32_t mic_peak;
-enum { HEADER_BYTES=12, FRAME_BYTES=228, TEXT_BYTES=2048, STATUS_BYTES=20 };
-static mpu_t sensor;
-static bool binary_mode, ready, wanted=true, output_gap, output_first=true;
-static uint16_t imu_seq, status_seq;
-static uint32_t uart_drops;
-static mpu_io_t io;
-static const char header[] =
-    "# machine_ecg IMU block. MPU-6050 1000 Hz, accel +-4 g (8192 LSB/g), gyro 65.5 LSB/dps, SDA=14 SCL=13 INT=15\n"
-    "# columns: t_us,ax,ay,az,gx,gy,gz (raw counts). Commands: S start, X stop, T text, B binary, P status, Z zero current\n";
-/* Explicit byte encoding avoids host alignment and endianness dependencies. */
-static void put16(uint8_t *dst, uint16_t value)
+#include "app_config.h"
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <ctype.h>
+static health_window_t health;
+static int16_t vibration[VIB_N*3];
+static int32_t audio[MIC_N];
+static float currents[600];
+static size_t audio_count,current_count;
+static bool csv,mic_ok,probe_ok,current_ok;
+static bool mic_alive=true;
+static float probe=NAN;
+static uint8_t flags;
+static float live_vib,live_cur,live_temp;
+static detector_config_t config;
+static uint32_t audio_epoch;
+static mpu_io_t clock_io;
+/* USB driver copies a whole bounded record or rejects it without waiting. */
+static void print_line(const char *line){(void)imu_platform_send(line,strlen(line));}
+static bool save_baseline(const float *m,const float *s,void *context)
 {
-    dst[0]=(uint8_t)value; dst[1]=(uint8_t)(value >> 8);
+    (void)context;bool ok=health_port_baseline(1,(float *)m,(float *)s);
+    print_line(ok?"# baseline saved to flash\n":"# ERROR: baseline save failed\n");return ok;
 }
-static void put32(uint8_t *dst, uint32_t value)
+static void csv_header(void)
 {
-    put16(dst,(uint16_t)value); put16(dst+2,(uint16_t)(value >> 16));
+    print_line("win,state,health,top,hint,ttl_h,vib_rms_g,vib_peak_g,vib_crest,vib_kurt,rot_hz,vib_1x_g,vib_2x_g,vib_hf_g,snd_rms_dbfs,snd_lo_db,snd_mid_db,snd_hi_db,snd_centroid_hz,snd_bpf_db,cur_rms_a,cur_thd,cur_crest,temp_motor_c,temp_rise_c,z_vib_rms_g,z_vib_peak_g,z_vib_crest,z_vib_kurt,z_vib_1x_g,z_vib_2x_g,z_vib_hf_g,z_snd_rms_dbfs,z_snd_lo_db,z_snd_mid_db,z_snd_hi_db,z_snd_centroid_hz,z_snd_bpf_db,z_cur_rms_a,z_cur_thd,z_cur_crest,z_temp_motor_c,z_temp_rise_c,acs_out_mv,flags\n");
 }
-static void frame_header(uint8_t *frame, uint8_t type, uint8_t flags,
-                         uint16_t seq, uint32_t time_us, uint16_t count)
+static void command(char *line)
 {
-    frame[0]=0xa5; frame[1]=0x5a; frame[2]=type; frame[3]=flags;
-    put16(frame+4,seq); put32(frame+6,time_us); put16(frame+10,count);
+    while(isspace((unsigned char)*line)){++line;}size_t n=strlen(line);while(n>0&&isspace((unsigned char)line[n-1U])){line[--n]=0;}if(n==0){return;}
+    char text[384];current_snapshot_t cur=current_capture_snapshot();
+    if(strcmp(line,"learn")==0){
+        bool cleared=health_port_baseline(0,NULL,NULL);unsigned windows=health.windows;
+        (void)health_window_begin(&health,&config);health.windows=windows;
+        print_line(cleared?"# relearn: baseline cleared, LEARNING\n":"# ERROR: baseline erase failed; in-memory relearn started\n");
+    }else if(strcmp(line,"zero")==0){current_capture_zero();}
+    else if(strcmp(line,"csv")==0){csv=!csv;print_line(csv?"# output: CSV (send csv again for readable lines)\n":"# output: readable lines\n");if(csv){csv_header();}}
+    else if(strcmp(line,"status")==0){
+        (void)snprintf(text,sizeof(text),"# mpu %d mic %d probe %d acs712 %d ble 0 | %s learn %u/%u | %.3f A (OUT %.0f mV, zero %.0f mV)%s | %.2f C%s\n",health_port_mpu(),mic_ok&&mic_alive,probe_ok,current_ok,detector_state_name(health.output.state),detector_learn_count(&health.detector),config.learn_windows,(double)cur.ma/1000,(double)cur.out_mv,(double)cur.zero_mv,cur.off?" RIG OFF":"",(double)probe,health.jam?" JAM":"");print_line(text);
+    }else{print_line("# commands: learn | zero (rig on, motor unplugged from J4) | status | csv\n");}
 }
-/* Any rejected complete output record makes the next IMU packet discontinuous. */
-static bool send_record(const void *bytes, size_t length)
-{
-    bool accepted = imu_platform_send(bytes,length);
-    if (!accepted) { ++uart_drops; output_gap=true; }
-    return accepted;
-}
-static void status_now(void)
-{
-    const mpu_stats_t *stats=&sensor.stats;
-    current_snapshot_t current=current_capture_snapshot();
-    uint16_t rate = sensor.running ? stats->rate_x10 : 0U;
-    if (binary_mode) {
-        uint8_t frame[HEADER_BYTES+STATUS_BYTES]={0};
-        frame_header(frame,PKT_STATUS,ready ? 0U : FLAG_FAULT,status_seq++,
-                     (uint32_t)io.now_us(),1U);
-        put32(frame+12,stats->samples); put32(frame+16,stats->overflows);
-        put32(frame+20,uart_drops); put32(frame+24,stats->sync_errors);
-        put16(frame+28,rate); frame[30]=stats->who_am_i;
-        (void)send_record(frame,sizeof(frame));
-    } else {
-        char text[448];
-        int length=snprintf(text,sizeof(text),
-            "# STAT samples=%" PRIu32 " rate=%u.%uHz overflow=%" PRIu32
-            " uart_drop=%" PRIu32 " sync_err=%" PRIu32 " who=0x%02x mic_pkts=%" PRIu32 " mic_drop=%" PRIu32 " mic_rms=%u mic_peak=%u mic_live=%u cur=%.3fA out=%umV zero=%.0fmV rig=%s\n",
-            stats->samples,(unsigned)(rate/10U),(unsigned)(rate%10U),
-            stats->overflows,uart_drops,stats->sync_errors,(unsigned)stats->who_am_i,
-            mic_capture_packets(),mic_capture_drops(),
-            mic_sample_count != 0U ? (unsigned)(sqrt((double)mic_square_sum/(double)mic_sample_count)+0.5) : 0U,
-            (unsigned)mic_peak,mic_capture_live() ? 1U : 0U,(double)current.ma/1000.0,(unsigned)current.out_mv,
-            (double)current.zero_mv,current.off ? "off" : "on");
-        mic_square_sum=0; mic_sample_count=0; mic_peak=0;
-        if ((length > 0) && ((size_t)length < sizeof(text))) {
-            (void)send_record(text,(size_t)length);
-        }
-    }
-}
-/* Drain a bounded snapshot so new capture cannot starve IMU processing. */
-static void drain_mic(void)
-{
-    mic_packet_t packet;
-    for (unsigned queued=0; (queued < APP_MIC_QUEUE_PACKETS) && mic_capture_pop(&packet); ++queued) {
-        for (size_t i=0; i < MIC_PKT_SAMPLES; ++i) {
-            int32_t sample=packet.samples[i];
-            uint32_t magnitude=(uint32_t)(sample < 0 ? -sample : sample);
-            if (mic_square_sum > UINT64_MAX-1073741824ULL) {
-                mic_square_sum/=2U; mic_sample_count/=2U;
-            }
-            mic_square_sum+=(uint64_t)magnitude*magnitude; ++mic_sample_count;
-            if (magnitude > mic_peak) { mic_peak=magnitude; }
-        }
-        if (!wanted) { mic_usb_gap=true; continue; }
-        uint8_t frame[12U+MIC_PKT_SAMPLES*2U];
-        frame_header(frame,PKT_MIC,packet.flags,packet.seq,packet.t0_us,MIC_PKT_SAMPLES);
-        for (size_t i=0; i < MIC_PKT_SAMPLES; ++i) { put16(frame+12U+i*2U,(uint16_t)packet.samples[i]); }
-        (void)imu_ble_submit(frame+2U,sizeof(frame)-2U);
-        if (binary_mode) {
-            frame[3]=(uint8_t)(packet.flags | (mic_usb_gap ? FLAG_GAP : 0));
-            if (imu_platform_send(frame,sizeof(frame))) { mic_usb_gap=false; }
-            else { ++uart_drops; mic_usb_gap=true; }
-        } else { mic_usb_gap=true; }
-    }
-}
-/* Current worker owns ADC and calibration; stream owns all USB/BLE writes. */
-static void output_current(void)
-{
-    current_zero_result_t result;
-    if (!binary_mode && current_capture_zero_result(&result)) {
-        char text[192];int length;
-        if (result.saved) {
-            length=snprintf(text,sizeof(text),"# current zero set to %.1f mV and saved\n",(double)result.mv);
-        } else if (result.accepted) {
-            length=snprintf(text,sizeof(text),"# ERROR: current zero save failed; previous zero retained\n");
-        } else {
-            length=snprintf(text,sizeof(text),"# zero refused: OUT = %.0f mV (expect ~2500 with the rig on and the motor unplugged)\n",(double)result.mv);
-        }
-        if ((length > 0) && ((size_t)length < sizeof(text))) { (void)send_record(text,(size_t)length); }
-    }
-    current_block_t block;
-    for (unsigned i=0;(i<APP_CUR_QUEUE) && current_capture_pop(&block);++i) {
-        if (!wanted) { cur_usb_gap=true;continue; }
-        uint8_t frame[64];
-        frame_header(frame,PKT_CUR,block.flags,block.seq,block.t_us,APP_CUR_SAMPLES);
-        put16(frame+12,block.out_mv);
-        for (size_t sample=0;sample<APP_CUR_SAMPLES;++sample) { put16(frame+14U+sample*2U,(uint16_t)block.ma[sample]); }
-        (void)imu_ble_submit(frame+2,62U);
-        if (binary_mode) {
-            frame[3]=(uint8_t)(block.flags | (cur_usb_gap ? FLAG_GAP : 0));
-            if (imu_platform_send(frame,sizeof(frame))) { cur_usb_gap=false; }
-            else { ++uart_drops;cur_usb_gap=true; }
-        } else { cur_usb_gap=true; }
-    }
-}
-/* I2C is exclusively owned here, including die-temperature reads. */
-static void output_temperature(void)
-{
-    temp_reading_t reading;
-    if (!temp_capture_pop(&reading)) { return; }
-    uint16_t sequence=temp_sequence++;
-    if (!wanted) { temp_usb_gap=true; return; }
-    uint8_t bytes[2];
-    int16_t die=TEMP_INVALID;
-    if (io.read(0x41,bytes,sizeof(bytes))) {
-        uint16_t value=(uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
-        die=(int16_t)(value <= INT16_MAX ? (int32_t)value : (int32_t)value-65536);
-    }
-    uint8_t flags=(uint8_t)(reading.flags | (die == TEMP_INVALID ? FLAG_FAULT : 0));
-    uint8_t frame[16];
-    frame_header(frame,PKT_TEMP,flags,sequence,reading.t_us,2U);
-    put16(frame+12,(uint16_t)reading.raw); put16(frame+14,(uint16_t)die);
-    (void)imu_ble_submit(frame+2,14U);
-    bool sent=false;
-    if (binary_mode) {
-        frame[3]=(uint8_t)(flags | (temp_usb_gap ? FLAG_GAP : 0));
-        sent=imu_platform_send(frame,sizeof(frame));
-    } else {
-        char text[160];
-        double die_c=die == TEMP_INVALID ? 0.0 : (double)die/340.0+36.53;
-        int length;
-        if (reading.raw == TEMP_INVALID) {
-            length=snprintf(text,sizeof(text),
-                "# TEMP probe=INVALID (no probe or CRC error, errors=%" PRIu32 ") mpu_die=%.1fC\n",reading.errors,die_c);
-        } else {
-            length=snprintf(text,sizeof(text),"# TEMP probe=%.2fC mpu_die=%.1fC\n",(double)reading.raw/16.0,die_c);
-        }
-        if ((length > 0) && ((size_t)length < sizeof(text))) { sent=imu_platform_send(text,(size_t)length); }
-    }
-    if (!sent) { ++uart_drops; temp_usb_gap=true; }
-    else if (binary_mode) { temp_usb_gap=false; }
-}
-/* Entire 18-sample CSV block is admitted or rejected, never individual lines. */
-static void output_block(const mpu_block_t *block)
-{
-    uint8_t flags=(uint8_t)(block->flags | (output_gap ? FLAG_GAP : 0) |
-                            (output_first ? FLAG_FIRST : 0));
-    const uint16_t sequence=imu_seq++;
-    uint8_t ble_packet[APP_BLE_PACKET_BYTES];
-    size_t ble_length=imu_ble_encode(ble_packet,sizeof(ble_packet),block,sequence,block->flags);
-    if (ble_length != 0U) { (void)imu_ble_submit(ble_packet,ble_length); }
-    bool accepted=false;
-    if (binary_mode) {
-        uint8_t frame[FRAME_BYTES];
-        frame_header(frame,PKT_IMU,flags,sequence,block->t0_us,IMU_PKT_SAMPLES);
-        for (size_t i=0; i < IMU_PKT_SAMPLES; ++i) {
-            for (size_t axis=0; axis < 6U; ++axis) {
-                put16(frame+HEADER_BYTES+i*IMU_SAMPLE_BYTES+axis*2U,
-                      (uint16_t)block->axes[i][axis]);
-            }
-        }
-        accepted=send_record(frame,sizeof(frame));
-    } else {
-        char text[TEXT_BYTES];
-        size_t used=0;
-        for (size_t i=0; i < IMU_PKT_SAMPLES; ++i) {
-            uint32_t timestamp=block->t0_us+(uint32_t)i*1000U;
-            int length=snprintf(text+used,sizeof(text)-used,
-                "%" PRIu32 ",%d,%d,%d,%d,%d,%d\n",timestamp,
-                (int)block->axes[i][0],(int)block->axes[i][1],(int)block->axes[i][2],
-                (int)block->axes[i][3],(int)block->axes[i][4],(int)block->axes[i][5]);
-            if ((length <= 0) || ((size_t)length >= sizeof(text)-used)) {
-                ++uart_drops; output_gap=true; return;
-            }
-            used+=(size_t)length;
-        }
-        accepted=send_record(text,used);
-    }
-    if (accepted) { output_gap=false; output_first=false; }
-}
-/* Repeated S/X are idempotent; failed bus operations enter reconnect state. */
 static void commands(void)
 {
-    char command;
-    for (unsigned i=0; (i < APP_USB_RX_BYTES) && imu_platform_command(&command); ++i) {
-        if ((command >= 'a') && (command <= 'z')) { command=(char)(command-'a'+'A'); }
-        switch (command) {
-        case 'S':
-            wanted=true;
-            if (ready && !sensor.running) {
-                ready=mpu_start(&sensor); output_first=true;
-            }
-            break;
-        case 'X':
-            wanted=false;
-            if (ready && sensor.running) { ready=mpu_stop(&sensor); }
-            break;
-        case 'T': binary_mode=false; break;
-        case 'B': binary_mode=true; output_gap=true; break;
-        case 'P': status_now(); break;
-        case 'Z': current_capture_zero(); break;
-        case '?':
-            /* Explicit header request is textual even while in binary mode. */
-            (void)send_record(header,sizeof(header)-1U); break;
-        default: break;
-        }
+    static char line[96];static size_t count;static bool overflow;
+    char byte;for(unsigned i=0;i<256U&&imu_platform_command(&byte);++i){
+        if(byte=='\r'||byte=='\n'){if(overflow){print_line("# commands: learn | zero (rig on, motor unplugged from J4) | status | csv\n");}else{line[count]=0;command(line);}count=0;overflow=false;}
+        else if(!overflow){if(count+1U<sizeof(line)){line[count++]=byte;}else{overflow=true;}}
     }
 }
-/* MPU reset delays yield while other stream queues continue to drain. No I2C reentry. */
-static void initialization_delay(uint32_t ms)
+static void end_window(void)
 {
-    const uint64_t start=io.now_us();
-    while ((io.now_us()-start) < (uint64_t)ms*1000U) {
-        output_current();
-        drain_mic();
-        io.yield_tick();
+    size_t n=health_port_vibration(vibration,VIB_N);float die=health_port_die();
+    bool alive=false;for(size_t i=0;i<audio_count;++i){if(audio[i]!=0){alive=true;break;}}
+    if(audio_count>=1024U){if(alive!=mic_alive){print_line(alive?"# mic is sending sound again (relearn if this happens after learning)\n":"# mic sends only zeros: sound features off (check the mic module)\n");}mic_alive=alive;}
+    if(!health_window_end(&health,n==VIB_N?vibration:NULL,n,audio,audio_count,currents,current_count,probe,die,save_baseline,NULL)){print_line("# ERROR: window evaluation or baseline persistence failed\n");}
+    char text[2048];detector_output_t *out=&health.output;float *x=health.features;current_snapshot_t cur=current_capture_snapshot();
+    if(csv){
+        int offset=snprintf(text,sizeof(text),"%u,%s,%u,%s,%s,%.2f",health.windows,detector_state_name(out->state),out->health,out->top<0?"-":features_names[out->top],out->top<0?"-":detector_hint((unsigned)out->top),out->ttl_h);
+        if(offset<0){return;}size_t used=(size_t)offset;
+        for(unsigned i=0;i<19U&&used<sizeof(text);++i){int length=snprintf(text+used,sizeof(text)-used,",%.5g",(double)x[i]);if(length<0||(size_t)length>=sizeof(text)-used){return;}used+=(size_t)length;}
+        for(unsigned i=0;i<19U&&used<sizeof(text);++i){if(i==4U){continue;}int length=snprintf(text+used,sizeof(text)-used,",%.2f",(double)out->z[i]);if(length<0||(size_t)length>=sizeof(text)-used){return;}used+=(size_t)length;}
+        if(used<sizeof(text)){(void)snprintf(text+used,sizeof(text)-used,",%.0f,%u\n",(double)cur.out_mv,(unsigned)flags);}print_line(text);
+    }else{
+        char sound[48],current[48],state[48];if(x[8]<=-149){strcpy(sound,"no mic");}else{(void)snprintf(sound,sizeof(sound),"%.1f dBFS",(double)x[8]);}
+        if(!current_ok||cur.off){strcpy(current,"rig off");}else{(void)snprintf(current,sizeof(current),"%.3f A",(double)x[14]);}
+        if(out->state==DETECTOR_LEARNING){(void)snprintf(state,sizeof(state),"LEARNING %u/%u",health.detector.n_learn,config.learn_windows);}else{(void)snprintf(state,sizeof(state),"%s",detector_state_name(out->state));}
+        int length=snprintf(text,sizeof(text),"# window %3lu | vib %.4f g @ %.1f Hz | sound %s | current %s | motor %.2f C | %-14s health %3d%%",(unsigned long)health.windows,(double)x[0],(double)x[4],sound,current,(double)x[17],state,(int)out->health);
+        if(length>0&&(size_t)length<sizeof(text)){size_t used=(size_t)length;if((out->state==DETECTOR_DRIFT||out->state==DETECTOR_ALERT)&&out->top>=0){(void)snprintf(text+used,sizeof(text)-used," | top: %s (z %.1f) -> %s\n",features_names[out->top],(double)out->z[out->top],detector_hint((unsigned)out->top));}else{(void)snprintf(text+used,sizeof(text)-used,"\n");}print_line(text);}
     }
+    audio_count=0;current_count=0;
 }
-/* Portable policy loop; platform callbacks supply all time and I/O. */
-static void run_stream(void)
+static void run_health(void)
 {
-    io=imu_platform_io();
-    (void)send_record(header,sizeof(header)-1U);
-    const bool temperature_started=temp_capture_start();
-    const char *temperature_message=temperature_started ?
-        "# temp: DS18B20 on 1-Wire, GPIO9, 1 Hz\n" :
-        "# ERROR: temperature task failed to start\n";
-    (void)send_record(temperature_message,strlen(temperature_message));
-    const bool mic_started=mic_capture_start();
-    const char *mic_message=mic_started ?
-        "# mic: ICS-43434 32 kHz -> 16 kHz, left slot, SCK=16 WS=18 SD=17\n" :
-        "# ERROR: I2S mic init failed\n";
-    (void)send_record(mic_message,strlen(mic_message));
-    const bool ble_started=imu_ble_start();
-    const bool current_started=current_capture_start();
-    char current_message[128];
-    int current_length=snprintf(current_message,sizeof(current_message),current_started ?
-        "# current: ACS712-05B on GPIO10, zero %.0f mV\n" :
-        "# ERROR: calibrated current ADC unavailable (zero %.0f mV)\n",
-        (double)current_capture_snapshot().zero_mv);
-    if ((current_length > 0) && ((size_t)current_length < sizeof(current_message))) { (void)send_record(current_message,(size_t)current_length); }
-    bool ble_announced=false;
-    if (!ble_started) {
-        static const char error[]="# BLE initialization failed; USB continues\n";
-        (void)send_record(error,sizeof(error)-1U);
+    clock_io=imu_platform_io();mic_ok=mic_capture_start();bool temp_ok=temp_capture_start();current_ok=current_capture_start();bool mpu_started=health_port_start();
+    config=detector_defaults();config.win_s=WIN_S;config.learn_windows=LEARN_WINDOWS;config.exact_windows=EXACT_WINDOWS;config.tau=DET_TAU;config.slope_every=DET_SLOPE_EVERY;config.drift_ttl_h=DET_TTL_H;config.has_current=current_ok;
+    (void)health_window_begin(&health,&config);float m[19],s[19];bool restored=health_port_baseline(-1,m,s)&&detector_set_baseline(&health.detector,m,s);if(restored){health.output=health.detector.output;}
+    uint64_t boot_wait=clock_io.now_us();
+    bool probe_answered=false;
+    while((mpu_started&&!health_port_initial_done())||(temp_ok&&!probe_answered&&clock_io.now_us()-boot_wait<1500000ULL)){
+        temp_reading_t first;
+        if(temp_capture_pop(&first)){probe_ok=first.raw!=TEMP_INVALID;if(probe_ok){probe=(float)first.raw/16;probe_answered=true;}}
+        clock_io.yield_tick();
     }
-    uint64_t retry_us=0;
-    uint64_t status_us=io.now_us();
-    bool attempted=false;
-    unsigned boot_attempts=0;
-    bool was_missing=false;
-    bool zero_warned=false,seen_live=false;
-    for (;;) {
-        if (!ble_announced && imu_ble_advertised()) {
-            static const char message[]="# BLE advertising as MECG-IMU\n";
-            if (!binary_mode) { ble_announced=send_record(message,sizeof(message)-1U); }
+    char text[512];current_snapshot_t cur=current_capture_snapshot();
+    (void)snprintf(text,sizeof(text),"# machine_health | MPU-6050 %s | mic %s | DS18B20 %s | ACS712 %s (zero %.0f mV) | baseline %s\n",mpu_started&&health_port_mpu()?"ok":"MISSING",mic_ok?"ok":"MISSING",(probe_answered||temp_capture_present())?"ok":"MISSING",current_ok?"on":"off",(double)cur.zero_mv,restored?"restored from flash (send 'learn' to relearn)":"none, LEARNING");print_line(text);print_line("# type 'csv' for CSV output. One line every 10 s:\n");
+    uint64_t start=clock_io.now_us(),live_time=start;bool collecting=false;
+    for(;;){commands();uint64_t now=clock_io.now_us();
+        mic_packet_t mic;bool halfway=now-start>=(uint64_t)(WIN_S*500000.0);
+        if(halfway&&!collecting){while(mic_capture_pop(&mic)){}audio_epoch=(uint32_t)now;collecting=true;}
+        while(mic_capture_pop(&mic)){if(collecting&&(uint32_t)(mic.t0_us-audio_epoch)<0x80000000U){for(size_t i=0;i<MIC_PKT_SAMPLES&&audio_count<MIC_N;++i){audio[audio_count++]=mic.samples[i];}}}
+        temp_reading_t reading;if(temp_capture_pop(&reading)){probe_ok=reading.raw!=TEMP_INVALID;if(probe_ok){probe=(float)reading.raw/16;}}
+        current_block_t block;while(current_capture_pop(&block)){if((uint32_t)(block.t_us-(uint32_t)start)>=0x80000000U){continue;}for(size_t i=0;i<APP_CUR_SAMPLES&&current_count<600U;++i){currents[current_count++]=block.amps[i];}}
+        current_zero_result_t result;if(current_capture_zero_result(&result)){if(result.saved){(void)snprintf(text,sizeof(text),"# current zero set to %.1f mV and saved\n",(double)result.mv);}else{(void)snprintf(text,sizeof(text),"# zero refused: OUT = %.0f mV (expect ~2500 with the rig on and the motor unplugged)\n",(double)result.mv);}print_line(text);}
+        if(now-live_time>=LIVE_PERIOD_MS*1000ULL){live_time=now;
+            size_t live_n=health_port_vibration(vibration,500U);double sum[3]={0},squares[3]={0},variance=0;
+            for(size_t i=0;i<live_n;++i){for(size_t a=0;a<3U;++a){double value=vibration[i*3U+a];sum[a]+=value;squares[a]+=value*value;}}
+            if(live_n>0U){for(size_t a=0;a<3U;++a){variance+=fmax(0,squares[a]/(double)live_n-pow(sum[a]/(double)live_n,2));}}
+            live_vib=(float)(sqrt(variance)/8192);live_temp=probe;
+            cur=current_capture_snapshot();live_cur=(float)cur.ma/1000;
+            (void)live_vib;(void)live_temp;(void)live_cur;bool previous=health.jam;(void)health_window_live(&health,current_ok,cur.off,(float)cur.ma/1000);if(previous!=health.jam){double running=detector_has_baseline(&health.detector)?health.detector.median[14]:0,limit=running>.03?JAM_K*running:JAM_ABS_A;if(health.jam){(void)snprintf(text,sizeof(text),"# JAM: %.2f A for 2000 ms (limit %.2f A)\n",(double)cur.ma/1000,limit);print_line(text);}else{print_line("# JAM cleared\n");}}
+            flags=(uint8_t)((health.output.mode?1:0)|(health.jam?2:0)|(cur.off?4:0)|(current_ok&&!cur.off?8:0)|(current_ok?16:0)|(health_port_mpu()?32:0)|(mic_ok&&mic_alive?64:0)|(probe_ok?128:0));health_port_led(health.output.state,health.jam);
         }
-        bool live=mic_capture_live();
-        if (live) { seen_live=true; }
-        if (!binary_mode && mic_started) {
-            const char *notice=NULL;
-            if (!live && !zero_warned && mic_capture_zero_window()) {
-                if (io.now_us() >= (uint64_t)(MIC_SETTLE_MS+1000U)*1000U) {
-                    notice="# mic sends only zeros: sound features off (check the mic module)\n";zero_warned=true;
-                }
-            } else if (live && zero_warned && seen_live) {
-                notice="# mic is sending sound again (relearn if this happens after learning)\n";zero_warned=false;
-            }
-            if (notice != NULL) { (void)send_record(notice,strlen(notice)); }
-        }
-        commands();
-        output_current();
-        output_temperature();
-        drain_mic();
-        uint64_t now=io.now_us();
-        if (!ready && (!attempted || ((now-retry_us) >= (boot_attempts < 3U ? 50000ULL : APP_RETRY_US)))) {
-            attempted=true;
-            retry_us=now;
-            mpu_stats_t previous= sensor.stats;
-            if (boot_attempts < 3U) { ++boot_attempts; }
-            mpu_io_t initialization_io=io;
-            initialization_io.delay_ms=initialization_delay;
-            ready=imu_platform_recover() && mpu_begin(&sensor,&initialization_io);
-            retry_us=io.now_us();
-            if (ready) {
-                boot_attempts=3U;
-                if (was_missing && !binary_mode) {
-                    static const char again[]="# MPU-6050 found again\n";
-                    (void)send_record(again,sizeof(again)-1U);
-                }
-                was_missing=false;
-                /* Counters remain session-cumulative across sensor reconnection. */
-                sensor.stats.samples=previous.samples;
-                sensor.stats.overflows=previous.overflows;
-                sensor.stats.sync_errors=previous.sync_errors;
-                if (!binary_mode) {
-                    char found[112];
-                    int length=snprintf(found,sizeof(found),
-                        "# MPU-6050 found, WHO_AM_I=0x%02x (0x68 expected on a genuine part)\n",
-                        (unsigned)sensor.stats.who_am_i);
-                    if ((length > 0) && ((size_t)length < sizeof(found))) {
-                        (void)send_record(found,(size_t)length);
-                    }
-                }
-                if (wanted) { ready=mpu_start(&sensor); output_first=true; }
-            } else {
-                was_missing=true;
-                sensor.stats.samples=previous.samples;
-                sensor.stats.overflows=previous.overflows;
-                sensor.stats.sync_errors=previous.sync_errors;
-                if (!binary_mode) {
-                static const char error[]="# ERROR: MPU-6050 not found on I2C (check SDA/SCL, 3V3, GND, address 0x68). Retrying every 5 s.\n";
-                    (void)send_record(error,sizeof(error)-1U);
-                }
-            }
-        }
-        if (ready && sensor.running) {
-            mpu_block_t block;
-            mpu_result_t result=mpu_read_block(&sensor,&block,APP_READ_TIMEOUT_MS);
-            if (result == MPU_OK) { output_block(&block); }
-            else if (result != MPU_TIMEOUT) {
-                (void)mpu_stop(&sensor);
-                ready=false; was_missing=true; output_gap=true;
-                retry_us=io.now_us();
-            }
-        } else { io.yield_tick(); }
-        drain_mic();
-        now=io.now_us();
-        if ((now-status_us) >= APP_STATUS_US) {
-            status_us=now; status_now();
-        }
+        if(now-start>=(uint64_t)(WIN_S*1000000.0)){end_window();start+=(uint64_t)(WIN_S*1000000.0);if(clock_io.now_us()-start>=(uint64_t)(WIN_S*1000000.0)){print_line("# ERROR: missed window deadline\n");start=clock_io.now_us();}collecting=false;}
+        clock_io.yield_tick();
     }
 }
-bool imu_stream_start(void) { return imu_platform_launch(run_stream); }
+bool imu_stream_start(void){return imu_platform_launch(run_health);}

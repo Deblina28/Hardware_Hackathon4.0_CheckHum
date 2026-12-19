@@ -83,6 +83,7 @@ static void current_task(void *argument)
             block.flags=gap ? FLAG_GAP : 0;gap=false;
         }
         if (!valid || off) { block.flags|=FLAG_FAULT; }
+        block.amps[count]=off?0.0F:(float)(((double)mean-zero_mv)/ACS_MV_PER_A*(ACS_REVERSED?-1:1));
         block.ma[count]=ma;sum_mv+=(uint32_t)lroundf(mean);
         current_snapshot_t snapshot={.zero_mv=zero_mv,.out_mv=(uint16_t)lroundf(mean),.ma=ma,.off=off};
         if (xQueueOverwrite(snapshots,&snapshot) != pdPASS) { gap=true; }

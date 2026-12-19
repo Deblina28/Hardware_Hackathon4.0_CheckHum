@@ -38,8 +38,9 @@ bool mpu_start(mpu_t *sensor)
     sensor->running = false;
     if (!sensor->io.write(REG_FIFO_EN,0) || !sensor->io.write(REG_USER,0x04)) { return false; }
     sensor->io.delay_ms(2U);
-    if (!sensor->io.write(REG_FIFO_EN,0x78) || !sensor->io.write(REG_USER,0x40)) { return false; }
+    if (!sensor->io.write(REG_FIFO_EN,0x08) || !sensor->io.write(REG_USER,0x40)) { return false; }
     sensor->next_us = sensor->io.now_us();
+    sensor->empty_since=sensor->next_us;
     sensor->rate_start_us = sensor->next_us;
     sensor->rate_samples = 0;
     sensor->stats.rate_x10 = 0;
@@ -65,9 +66,12 @@ mpu_result_t mpu_read_block(mpu_t *sensor, mpu_block_t *block, uint32_t timeout_
     uint64_t now_us = began_us;
     for (;;) {
         uint8_t bytes[2];
-        if (!sensor->io.read(REG_COUNT,bytes,sizeof(bytes))) { return MPU_IO_ERROR; }
+        if (!sensor->io.read(REG_COUNT,bytes,sizeof(bytes))) { if(sensor->count_failures<20U){++sensor->count_failures;}return MPU_IO_ERROR; }
+        sensor->count_failures=0;
         count = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
         now_us = sensor->io.now_us();
+        if(count!=0U){sensor->empty_since=now_us;}
+        else if(now_us-sensor->empty_since>500000ULL){return MPU_EMPTY;}
         if (count >= FIFO_OVERFLOW) {
             ++sensor->stats.overflows;
             sensor->gap = true;
@@ -100,10 +104,11 @@ mpu_result_t mpu_read_block(mpu_t *sensor, mpu_block_t *block, uint32_t timeout_
         }
         offset += length;
     }
+    memset(block,0,sizeof(*block));
     block->t0_us = (uint32_t)sensor->next_us;
     block->flags = (uint8_t)((sensor->first ? FLAG_FIRST : 0) | (sensor->gap ? FLAG_GAP : 0));
     for (size_t i=0; i < IMU_PKT_SAMPLES; ++i) {
-        for (size_t axis=0; axis < 6U; ++axis) {
+        for (size_t axis=0; axis < 3U; ++axis) {
             size_t offset = i * IMU_SAMPLE_BYTES + axis * 2U;
             uint16_t value = (uint16_t)(((uint16_t)raw[offset] << 8) | raw[offset+1U]);
             int32_t signed_value = value <= INT16_MAX ? (int32_t)value : (int32_t)value-65536;

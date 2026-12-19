@@ -2,6 +2,8 @@
 #include "temp_capture.h"
 #include "ds18b20.h"
 #include "board.h"
+#include <stdatomic.h>
+static atomic_bool presence_seen;
 #include "app_config.h"
 #include "driver/gpio.h"
 #include "esp_rom_sys.h"
@@ -25,6 +27,7 @@ static bool reset_bus(void)
     esp_rom_delay_us(410);
     bool released=gpio_get_level(BOARD_OW_GPIO) != 0;
     portEXIT_CRITICAL(&slot_lock);
+    if(ok && present && released){atomic_store(&presence_seen,true);}
     return ok && present && released;
 }
 static bool write_byte(uint8_t value)
@@ -102,6 +105,7 @@ bool temp_capture_start(void)
     }
     return true;
 }
+bool temp_capture_present(void){return atomic_load(&presence_seen);}
 bool temp_capture_pop(temp_reading_t *reading)
 {
     return (mailbox != NULL) && (reading != NULL) && (xQueueReceive(mailbox,reading,0) == pdTRUE);

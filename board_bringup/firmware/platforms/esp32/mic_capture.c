@@ -41,11 +41,11 @@ static void capture_task(void *argument)
         size_t bytes=0;
         esp_err_t result=i2s_channel_read(channel,raw,sizeof(raw),&bytes,APP_MIC_READ_TIMEOUT_MS);
         const uint64_t packet_start=frames;
-        int16_t converted[MIC_PKT_SAMPLES];
+        int32_t converted[MIC_PKT_SAMPLES];
         size_t produced=0;
         for (size_t i=0;i<bytes/sizeof(raw[0]);++i) {
-            int16_t sample;
-            if (mic_decimate(&decimator,raw[i],&sample)) {
+            int32_t sample;
+            if (mic_decimate24(&decimator,raw[i],&sample)) {
                 converted[produced++]=sample;
                 if (sample != 0) { zeros=0;atomic_store(&zero_window,false);atomic_store(&live,true); }
                 else { if (zeros < MIC_RATE_HZ) { ++zeros; } if (zeros >= MIC_RATE_HZ) { atomic_store(&live,false);atomic_store(&zero_window,true); } }

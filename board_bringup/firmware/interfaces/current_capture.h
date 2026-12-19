@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "app_config.h"
-typedef struct { uint32_t t_us; uint16_t seq,out_mv; uint8_t flags; int16_t ma[APP_CUR_SAMPLES]; } current_block_t;
+typedef struct { uint32_t t_us; uint16_t seq,out_mv; uint8_t flags; int16_t ma[APP_CUR_SAMPLES]; float amps[APP_CUR_SAMPLES]; } current_block_t;
 typedef struct { float zero_mv; uint16_t out_mv; int16_t ma; bool off; } current_snapshot_t;
 typedef struct { float mv; bool accepted,saved; } current_zero_result_t;
 /** @brief Initialize calibrated ADC and worker once; false if unavailable. */

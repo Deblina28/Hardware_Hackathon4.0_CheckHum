@@ -11,4 +11,6 @@ bool temp_capture_start(void);
  * @return true if consumed, false if empty/unavailable or null.
  */
 bool temp_capture_pop(temp_reading_t *reading);
+/** @brief True if a valid presence pulse and subsequent bus release have been observed. */
+bool temp_capture_present(void);
 #endif
